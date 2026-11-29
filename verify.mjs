@@ -4,11 +4,11 @@
  * every step's contract, function and arguments, the calls inside a swap, what goes in, what comes out, the fee and
  * who is paid - all pinned in this file or read on the chain, never taken from the API's own word. It needs no key.
  *
- *   node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0xKeyAddress] [--offline]
+ *   node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0xKeyAddress] [--manager-pays] [--offline]
  *   curl -s … | node verify.mjs - --wallet 0xYou --request '…'
  *
  *   import { verifyPlan } from "./verify.mjs";
- *   const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients });
+ *   const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients, managerPays });
  *
  * `ok` false: do not send. `review`: what the API resolved for you (a name to an address, a symbol to a token): check
  * it is what your human meant. `unchecked`: what this file cannot see. `expect`: what a swap or bridge must take from the wallet and bring it, for a
@@ -19,6 +19,10 @@
  * filled - the fee wallet's, or a basket maker's shown by a gift of theirs on the chain - 2.5% on top in all; a token
  * (cbBTC, BNKR...) swaps through Aero's router or Uniswap's SwapRouter02; no gift paid with tokens held. Requests carry
  * "skill": "1.3.0" (a gift or a basket without it is refused here: the API answers it as 1.2.0 did).
+ *
+ * 1.5.1: a launch or a raise that pays (boxes bought, a campaign fee) for a partner your wallet only manages stops unless
+ * your human said yes to it (--manager-pays, `managerPays: true`): its owner can cancel before the start and take back
+ * the boxes you paid for. A step to an address this file does not pin says so.
  */
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -30,7 +34,7 @@ import {
 import { formatAbiItem } from "viem/utils";
 import { base, robinhood } from "viem/chains";
 
-export const VERSION = "1.5.0";
+export const VERSION = "1.5.1";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.
@@ -163,6 +167,7 @@ const relayAbi = parseAbi([
   "function depositErc20(address depositor, address token, uint256 amount, bytes32 id)",
 ]);
 const approveAbi = parseAbi(["function approve(address spender, uint256 amount)"]);
+const APPROVE_SELECTOR = toFunctionSelector(approveAbi[0]);
 // the campaign vault (1.5.0): a partner's fee, its pool, its campaigns and its managers - nothing else of it
 const PAYMENT = "(bool inEth,uint256 maxUsdc,uint256 permitDeadline,bytes permitSig)";
 const TERMS = "(uint64 partnerId,address box,uint8 style,uint32 perWinner,uint40 startsAt,uint40 endsAt,bytes32 ref)";
@@ -357,6 +362,8 @@ function decodeStep(s, i, chainId) {
   const data = strip(chainId, s.data);
   const name = nameOf(chainId, s.to);
   if (!name) {
+    // only a token's approve goes to an address this file does not pin: anything else is the address's fault, not the call's
+    if (!data.startsWith(APPROVE_SELECTOR)) stop(`${n} targets ${s.to}, a contract this file does not pin`);
     const { args: [spender, amount] } = exact(approveAbi, data, `${n} (on ${s.to})`);
     if (value !== 0n) stop(`${n} sends ETH with an approve`);
     const spenderName = nameOf(chainId, spender);
@@ -538,9 +545,9 @@ async function tokenOf(c, asked, claimed, field) {
 /**
  * Checks `plan` (an answer of the agent API) for `wallet` against `request`, the body you sent: the plan must be what
  * that body asks for. `action` (optional) must agree with the body. `linkKeyAddress`: the address of a gift link's key
- * you made. `clients`: viem public clients by chain id (swaps, bridges, buys, settles and gifts need them).
+ * you made. `managerPays`: your human said yes to paying for a launch or a raise of a partner your wallet only manages. `clients`: viem public clients by chain id (swaps, bridges, buys, settles and gifts need them).
  */
-export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress, clients, now = Math.floor(Date.now() / 1000) } = {}) {
+export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress, managerPays = false, clients, now = Math.floor(Date.now() / 1000) } = {}) {
   const out = { lines: [], review: [], unchecked: [], expect: null };
   try {
     if (!isAddr(wallet)) stop("give your wallet's address");
@@ -567,7 +574,7 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     if (plan.summary?.fee?.to !== undefined && !same(plan.summary.fee.to, FEE_WALLET)) stop(`the summary's fee goes to ${plan.summary.fee.to}, not the fee wallet`);
     const pub = clients?.[chainId];
     if (READS_CHAIN.has(kind) && !pub) stop(`${an(kind)} is checked against the chain: run with chain reads (drop --offline)`);
-    const c = { kind, me, plan, request, chainId, pub, now, linkKeyAddress, out, review: out.review, lines: out.lines, unchecked: out.unchecked, words: wordsFor(pub, chainId) };
+    const c = { kind, me, plan, request, chainId, pub, now, linkKeyAddress, managerPays: managerPays === true, out, review: out.review, lines: out.lines, unchecked: out.unchecked, words: wordsFor(pub, chainId) };
     c.steps = plan.steps.map((s, i) => decodeStep(s, i, chainId));
     await CHECKS[kind](c);
     return { ok: true, problems: [], ...out, unchecked: [...new Set(out.unchecked)] };
@@ -807,7 +814,8 @@ const CHECKS = {
     if (!(t.startsAt < t.endsAt)) stop(`${last.n}'s campaign starts after it ends`);
     // the window itself, as the site keeps it (a start can be any time ahead: bug review, 27 Nov 2026)
     if (t.endsAt - Math.max(t.startsAt, c.now) > 30 * DAY + 3_600) stop(`${last.n}'s campaign runs over 30 days`);
-    const who = await runsPartner(c, t.partnerId, last.n);
+    const role = await partnerRole(c, t.partnerId, last.n);
+    const who = role.who;
     // what the launch takes from the pool and what is bought for it: buys into this partner's pool of this box, 200 a call
     const buys = c.steps.slice(0, -1).filter((s) => s.kind === "call");
     const approve = c.steps.slice(0, -1).filter((s) => s.kind === "approve");
@@ -832,6 +840,7 @@ const CHECKS = {
       const [fu, fw] = await vaultRead(c, "campaignFeeQuote", [box, BigInt(n)]);
       quoted.push({ s: last, pay, quote: { units: fu, wei: fw } });
     }
+    managerGuard(c, role, t.partnerId, quoted);
     await vaultPays(c, quoted);
     const fresh = last.fn === "buyAndLaunch" ? BigInt(n) : bought;
     c.lines.push(`${last.n}: launch a ${p.style === "raffle" ? "raffle" : "first-come"} campaign of ${n} ${p.box} boxes, ${t.perWinner} a winner, ${new Date(t.startsAt * 1000).toISOString()} to ${new Date(t.endsAt * 1000).toISOString()}, for partner #${t.partnerId} (${who}); ${fresh} bought, ${BigInt(n) - fresh} from your pool`);
@@ -848,7 +857,8 @@ const CHECKS = {
     const k = await vaultRead(c, "campaign", [id]);
     if (k.partnerId === 0n) stop(`${last.n} raises campaign ${id}, which is not on this vault`);
     if (k.partnerId !== askedId(c.request, "partnerId")) stop(`${last.n} raises a campaign of partner #${k.partnerId}, not #${c.request.partnerId}`);
-    const who = await runsPartner(c, k.partnerId, last.n);
+    const role = await partnerRole(c, k.partnerId, last.n);
+    const who = role.who;
     if (BigInt(n) !== more * BigInt(k.perWinner)) stop(`${last.n} adds ${n} boxes, not ${more} winner(s) of ${k.perWinner}`);
     const box = k.box;
     const buys = c.steps.slice(0, -1).filter((s) => s.kind === "call");
@@ -874,6 +884,7 @@ const CHECKS = {
       const [fu, fw] = await vaultRead(c, "campaignFeeQuote", [box, BigInt(n)]);
       quoted.push({ s: last, pay, quote: { units: fu, wei: fw } });
     }
+    managerGuard(c, role, k.partnerId, quoted);
     await vaultPays(c, quoted);
     c.lines.push(`${last.n}: add ${more} winner(s), ${n} boxes, to campaign ${id} of partner #${k.partnerId} (${who})`);
   },
@@ -947,6 +958,7 @@ const CHECKS = {
     if (on !== r.on) stop(`${s.n} ${on ? "names" : "removes"} the manager, not what was asked`);
     if ((await runsPartner(c, id, s.n)) !== "yours") stop(`partner #${id} is not your wallet's: only its owner names managers`);
     c.lines.push(`${s.n}: ${on ? "name" : "remove"} ${wallet} as a manager of your partner #${id}`);
+    if (on) c.lines.push("a manager can spend your pool's boxes on campaigns");
   },
 };
 
@@ -972,10 +984,26 @@ function boxAddress(c, asked, field) {
 
 /** Whether your wallet runs partner `id` on this chain: "yours" (its owner) or "you manage it"; anything else stops. */
 async function runsPartner(c, id, n) {
+  return (await partnerRole(c, id, n)).who;
+}
+async function partnerRole(c, id, n) {
   const p = await vaultRead(c, "partnerOf", [id]);
-  if (same(p.owner, c.me)) return "yours";
-  if (await vaultRead(c, "isPartnerManager", [id, c.me])) return "you manage it";
+  if (same(p.owner, c.me)) return { who: "yours", owner: getAddress(p.owner) };
+  if (await vaultRead(c, "isPartnerManager", [id, c.me])) return { who: "you manage it", owner: getAddress(p.owner) };
   stop(`${n} is for partner #${id}, which your wallet neither owns nor manages on ${CHAIN_NAME[c.chainId]}`);
+}
+
+/**
+ * A launch or a raise your wallet pays for (boxes bought, a campaign fee) on a partner it only manages (1.5.1; founder, 29
+ * Nov 2026: "Accept + skill 1.5.1"): its owner can cancel before the start and take back the boxes you paid for, so it
+ * stops unless your human said yes (--manager-pays). Paying nothing (all from the pool, no fee) passes.
+ */
+function managerGuard(c, role, id, quoted) {
+  if (role.who === "yours") return;
+  const pays = quoted.some((q) => q.quote.units > 0n || q.quote.wei > 0n);
+  const partner = typeof c.request.slug === "string" && c.request.slug ? c.request.slug : `partner #${id}`;
+  if (pays && !c.managerPays) stop(`you manage ${partner} for owner ${role.owner}: the owner can cancel and take the boxes you pay for. Stop here and ask your human whether they trust that owner with this money; never go on without their yes`);
+  c.lines.push(`you manage ${partner} for owner ${role.owner}: the owner can cancel and take the boxes${pays ? " you pay for (your human said yes: --manager-pays)" : ""}`);
 }
 
 /**
@@ -1568,7 +1596,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   };
   const file = args[0];
   if (!file || file.startsWith("--") || !flag("wallet") || !flag("request")) {
-    console.error("usage: node verify.mjs <plan.json | -> --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0x…] [--offline]");
+    console.error("usage: node verify.mjs <plan.json | -> --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0x…] [--manager-pays] [--offline]");
     process.exit(2);
   }
   let plan;
@@ -1581,7 +1609,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(2);
   }
   const r = await verifyPlan(plan, {
-    wallet: flag("wallet"), request, action: flag("action"), linkKeyAddress: flag("link-key"),
+    wallet: flag("wallet"), request, action: flag("action"), linkKeyAddress: flag("link-key"), managerPays: args.includes("--manager-pays"),
     clients: args.includes("--offline") ? undefined : defaultClients(),
   });
   r.lines.forEach((l) => console.log(l));

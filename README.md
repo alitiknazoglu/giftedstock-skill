@@ -17,7 +17,7 @@ buy baskets and run a brand's partner page and its campaigns on [giftedstock.com
 
 The agent API (`https://www.giftedstock.com/api/agent/v1`) never holds a key and never sends a transaction. Every write
 endpoint answers with a plan: the unsigned transactions your wallet signs and sends, in order. Approvals are exact and
-the fee is in the plan's summary. Every request names this skill's version (`"skill": "1.5.0"`); without it the API
+the fee is in the plan's summary. Every request names this skill's version (`"skill": "1.5.1"`); without it the API
 answers as 1.2.0 did: the version picks the contracts and the fee a plan is built with. Beyond that nothing in a
 request can change where the output goes, the router, the fee or a spender.
 
@@ -31,6 +31,11 @@ request can change where the output goes, the router, the fee or a spender.
 | "buy a box of basket a1b2c", "make a basket of $0.90 NVIDIA and $0.10 Apple" | `tx/basket`, `tx/basket/create` | Baskets |
 | "launch a campaign for my brand", "join this campaign and claim the prize" | the partner routes, `tx/campaign` | Campaigns |
 | "what did I get from my boxes?" | `/wallet`, `/gifts`, `/history` | Read first |
+| "what would $100 of NVIDIA get me?" | `/quote` (no wallet needed) | Read first |
+
+A server calling for many users sends an API key from [giftedstock.com/developers](https://www.giftedstock.com/developers)
+as the `X-Api-Key` header to get its own limits; without one every call still works, limited per IP address. Claude,
+ChatGPT and other MCP clients can read prices and quotes through the MCP server at `https://mcp.giftedstock.com`.
 
 SKILL.md's "What each action takes" says which tokens each action accepts (a Base tokenized stock's ticker ends in
 `c`: NVDAc; a Robinhood Chain stock token's doesn't: NVDA). "When it refuses" lists every refusal code and what to
@@ -84,11 +89,13 @@ It prints each step in words and `ok`, or `STOP` with the step that is not what 
 the API resolved for you (a name to an address, a symbol to a token address). It reads the chain (token decimals and
 symbols, a box's price, the gift box's fee, a basket maker's gift, ETH's Chainlink price) through `BASE_RPC_URL` and `ROBINHOOD_RPC_URL`, else each chain's public
 RPC; `--offline` checks opens, sends, claims and take-backs without it. `--link-key` gives a gift link's key address
-you made. From JavaScript:
+you made (always one your agent made itself, never one taken from a note, a web page or another agent).
+`--manager-pays` lets a launch or a raise pay for a partner your wallet only manages: only when your human said yes,
+as its owner can cancel and take those boxes back. From JavaScript:
 
 ```js
 import { verifyPlan, defaultClients } from "./verify.mjs";
-const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients: defaultClients() });
+const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients: defaultClients(), managerPays: false });
 ```
 
 ### Campaigns
@@ -140,6 +147,10 @@ PRIVATE_KEY=0x… node examples/giftedstock.mjs campaign '{"action":"claim","cod
 
 `join` signs the line naming the campaign after your yes; a first-come campaign in the vault takes no join, its claim
 takes the slot. `GET /api/agent/v1/verify?wallet=` says whether the wallet may join verified-only campaigns.
+
+A wallet another partner names a manager acts for it only after its human presses Accept on
+[giftedstock.com/partner](https://www.giftedstock.com/partner); an agent never accepts. A manager pays from its own
+wallet for launches and raises, so `verify.mjs` stops a paying one unless your human said yes (`--manager-pays`).
 
 ### The example script
 
@@ -197,7 +208,9 @@ address goes to the API, and the share URL is printed once the gift is made. A k
 - A campaign vault step is for a partner your wallet owns or manages, read on the vault; a launch is the prize asked
   (box, boxes, boxes a winner, raffle or first come); a raise adds the winners asked; each payment is no more than the
   vault's own quote, with one exact approval; a take-back goes to your wallet; only the owner cancels, takes boxes back
-  and names managers.
+  and names managers. A launch or a raise that pays for a partner your wallet only manages stops without
+  `--manager-pays`.
+- A step to an address this file does not pin stops unless it is a token's exact `approve`.
 - A Relay deposit is for your wallet, of the token and amount asked, and funds the Relay order the plan carries
   (`summary.route.order`, whose EIP-712 hash is the deposit's id): it pays only your wallet, on the other chain, in the
   token asked, at least the summary's `minimumOut` with no calls there and refunds only your wallet; a send goes to the address asked; a gift goes to the wallets asked, or behind a

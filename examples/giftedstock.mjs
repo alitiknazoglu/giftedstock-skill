@@ -23,7 +23,8 @@
  * Actions: buy, open, send, settle, swap, gift, basket, gift/open, gift/take-back, claim; 1.5.0: login, logout, partner,
  * campaign, upload, call, join, basket/create. After a buy, a gift, a basket or a claim it prints the ids of the boxes made. `wallet` is filled in from the
  * key, and `skill` with this repo's version (SKILL.md rule 12). Add --yes to send without asking (only where your human
- * said so). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs.
+ * said so). Add --manager-pays to launch or raise for a partner your wallet only manages, paying from it (only where your
+ * human said yes: its owner can cancel and take those boxes back). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs.
  *
  * The key never leaves this process: requests carry addresses and signatures only. A gift link's key is made here,
  * saved to a file only you can read before anything is sent, and only its address goes to the API.
@@ -105,8 +106,10 @@ const [, , action, input, ...rest] = process.argv;
 const flags = [input, ...rest].filter((a) => a?.startsWith("--"));
 const yes = flags.includes("--yes");
 const bankr = flags.includes("--bankr");
+// 1.5.1: your human said yes to paying for a launch or a raise of a partner your wallet only manages (verify.mjs)
+const managerPays = flags.includes("--manager-pays");
 if (!(action in ACTIONS) || (!NO_INPUT.has(action) && (!input || input.startsWith("--")))) {
-  fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|partner|campaign|call|upload> '<json body>' [--yes] [--bankr], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr], or node examples/giftedstock.mjs login|logout [--bankr]");
+  fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|partner|campaign|call|upload> '<json body>' [--yes] [--bankr] [--manager-pays], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr], or node examples/giftedstock.mjs login|logout [--bankr]");
 }
 
 /** Bankr's Wallet API with the key from BANKR_API_KEY: the key goes in its header to api.bankr.bot, nowhere else. */
@@ -215,7 +218,7 @@ async function check(plan, request, ctx) {
   const asked = action === "swap" ? (request.from?.chain === request.to?.chain ? "swap" : "bridge")
     : action === "gift" ? (request.link ? "gift_link_create" : "gift_create")
     : ACTIONS[action].plan ?? undefined;
-  const r = await verifyPlan(plan, { wallet: me(), action: asked, request, linkKeyAddress: ctx.linkKeyAddress, clients: pubs });
+  const r = await verifyPlan(plan, { wallet: me(), action: asked, request, linkKeyAddress: ctx.linkKeyAddress, managerPays, clients: pubs });
   if (!r.ok) fail(r.problems.join("; "));
   // --yes only when nothing needs your own look: names and symbols resolved by the API, a box design you described, a
   // basket's maker and mix (always: the basket's page shows them)

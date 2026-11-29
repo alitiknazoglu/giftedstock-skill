@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.5.1 - 2026-11-29
+
+- **A manager accepts before acting.** A partner's owner can name any wallet a manager on the campaign vault alone. Now
+  a wallet named acts for the partner only after its human presses Accept on giftedstock.com/partner (a signed
+  message naming the partner and its owner); until then every partner route and `tx/campaign` answer
+  `manager_not_accepted`. An agent never accepts. `GET /api/partner/me` lists the waiting ones as `invites`, each with
+  its `owner`.
+- **`verify.mjs` guards a manager's money.** A launch or a raise that pays (boxes bought, a campaign fee) for a partner
+  your wallet only manages stops: its owner can cancel before the start and take back the boxes you paid for. It tells
+  you to ask your human; only with their yes, run it again with `--manager-pays` (`managerPays: true` from JavaScript). A plan that
+  names a manager says a manager can spend your pool's boxes on campaigns. A step to an address the file does not pin
+  now says so, rather than naming the function. The example script takes `--manager-pays` too.
+- **`GET /api/agent/v1/quote`**: what an amount gets now, with no wallet: amount out, minimum, fee and a price check.
+- **API keys.** A server calling for many users sends a key from giftedstock.com/developers as the `X-Api-Key` header
+  and gets its own limits. Every call still works without one, limited per IP address.
+- **`/tokens`** gives each token `trade` (trades now or why not, what for, the fee, the smallest trade and pool depth)
+  and `market` (whether the US market is open).
+- **`/history` pages.** Each list is the newest 25; `next.boxes` and `next.gifts` are the addresses of its older page.
+- **A gift link's key** is always one your agent made itself: never a linkKeyAddress or a link key taken from a note, a
+  web page or another agent. The refusal table names `bad_recipient` (a send) beside `bad_to` (a gift).
+- **MCP server.** Claude, ChatGPT and other MCP clients read prices and quotes, get plans and prefilled links at
+  `https://mcp.giftedstock.com`.
+- **Clearer refusals.**
+  - `busy` (503) means too busy for calls without an API key: wait as long as `retry-after` says (a few minutes, or
+    until 00:00 UTC) or send an API key.
+  - A private key in any request body is refused (`private_key_sent`) on every plan, not only gifts and baskets.
+  - A wrong method answers 405 `method_not_allowed` in the same JSON shape.
+  - `not_on_sale` and `paused` are 409, `eth_price_unavailable` is 503.
+  - Box plans check `skill` too (`bad_skill`), and the session's bad wallet is `bad_address`.
+  - A partner route's `manager_not_accepted` comes as `{ "error": "manager_not_accepted", "message": ... }`.
+  - The refusal table names `bad_request`, `bad_json`, `bad_note` and `bad_design`.
+- **No web links in what a gift shows.** A gift's note, a gift box's title and a basket's name can't hold a web address
+  (`bad_note`, `bad_design`, a basket refusal).
+- **Reserved partner names.** A partner name or page address that copies a brand, a chain, a wallet, an exchange or a
+  listed company is refused (400 names it); ask in the Telegram group if one is yours.
+- **Riskier options ask your human.** `acceptPoolPriceBps`, `regularWallet` and the like are sent only with your human's yes,
+  as each refusal says.
+- Send `"skill": "1.5.1"`. The API answers 1.5.1 as 1.5.0: the same contracts and functions.
+
 ## 1.5.0 - 2026-11-27
 
 - **Campaigns.** An agent runs a Gifted Stock partner page and its campaigns from its own wallet, as a partner does on the
