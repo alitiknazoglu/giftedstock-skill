@@ -4,16 +4,17 @@
  * every step's contract, function and arguments, the calls inside a swap, what goes in, what comes out, the fee and
  * who is paid - all pinned in this file or read on the chain, never taken from the API's own word. It needs no key.
  *
- *   node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0xKeyAddress] [--manager-pays] [--offline]
+ *   node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0xKeyAddress] [--manager-pays] [--max-box-usd 25] [--offline]
  *   curl -s … | node verify.mjs - --wallet 0xYou --request '…'
  *
  *   import { verifyPlan } from "./verify.mjs";
- *   const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients, managerPays });
+ *   const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients, managerPays, maxBoxUsd });
  *
  * `ok` false: do not send. `review`: what the API resolved for you (a name to an address, a symbol to a token): check
  * it is what your human meant. `unchecked`: what this file cannot see. `expect`: what a swap or bridge must take from the wallet and bring it, for a
  * dry run to hold the plan to. The command line reads the chain through BASE_RPC_URL
- * and ROBINHOOD_RPC_URL, else each chain's public RPC; --offline checks opens, sends, claims and take-backs without it.
+ * and ROBINHOOD_RPC_URL, else each chain's public RPC (and Ethereum's through MAINNET_RPC_URL, only to resolve .eth names:
+ * `clients[1]` from JavaScript); --offline checks opens, sends, claims and take-backs without it.
  *
  * 1.3.0: a gift or a basket goes through router v2 (each item on its own exchange, ETH an item) with the app-fee slot
  * filled - the fee wallet's, or a basket maker's shown by a gift of theirs on the chain - 2.5% on top in all; a token
@@ -23,18 +24,30 @@
  * 1.5.1: a launch or a raise that pays (boxes bought, a campaign fee) for a partner your wallet only manages stops unless
  * your human said yes to it (--manager-pays, `managerPays: true`): its owner can cancel before the start and take back
  * the boxes you paid for. A step to an address this file does not pin says so.
+ *
+ * 1.5.2: a gift link's top up (the gift router's topUp): your own link, read on the chain, the boxes asked, each item the
+ * link's own bought for no more than it costs now, the fee and its slot as at create.
+ *
+ * 29 Nov 2026 (security review): a token named by its ticker must be a real stock token (Base: the 0xb2 address every
+ * tokenized stock has, or a token's pinned address; Robinhood Chain: Robinhood's stock token beacon) or the plan stops; a
+ * bridge's payout is held to 1:1 (money for money, ETH for ETH) or ETH's Chainlink price, less the bridge's limit, never
+ * the API's minimum alone, with a refund to your wallet, no fee but ours and Relay's solver only; a name (x.base.eth,
+ * x.eth) is resolved on your own clients and must be the wallet the plan pays; a gift's dollar items are each held to
+ * their dollars; a basket's box holds no more than 4 times what its maker's own box held of each token, and at most
+ * `maxBoxUsd` a box when you give it; a settle that would forfeit a prize stops unless the request says "acceptForfeit":
+ * true; a partner's owner in the summary must be the chain's; text read on the chain is cleaned before it is printed.
  */
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import {
+  BaseError, ContractFunctionRevertedError, ExecutionRevertedError, InsufficientFundsError, RpcRequestError,
   concat, createPublicClient, decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeFunctionData,
-  erc20Abi, formatEther, formatUnits, getAddress, hashStruct, http, isAddress, keccak256, parseAbi, parseAbiParameters, parseUnits, toBytes,
+  erc20Abi, formatEther, formatUnits, getAddress, hashStruct, http, isAddress, keccak256, namehash, parseAbi, parseAbiParameters, parseUnits, toBytes,
   toFunctionSelector, zeroAddress, zeroHash,
 } from "viem";
 import { formatAbiItem } from "viem/utils";
-import { base, robinhood } from "viem/chains";
 
-export const VERSION = "1.5.1";
+export const VERSION = "1.5.2";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.
@@ -97,6 +110,36 @@ export const QUOTERS = {
   uniswapV3: "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a",
   uniswapV4: "0x0d5e0F971ED27FBfF6c2837bf31316121532048D",
 };
+/**
+ * The tokens a swap may name by ticker on Base besides the stock tokens, by their pinned addresses (29 Nov 2026: a ticker
+ * the API resolved was taken on its token's own symbol(), and anyone can deploy a token called NVDAc). Every other
+ * ticker on Base must be a tokenized stock, whose address always starts 0xb2 and twenty zeros (the SDK's rule too).
+ */
+export const BASE_TOKENS = {
+  VVV: "0xacfE6019Ed1A7Dc6f7B508C02d1b04ec88cC21bf",
+  DRB: "0x3ec2156D4c0A9CBdAB4a016633b7BcF6a8d68Ea2",
+  cbBTC: "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+  cbXRP: "0xcb585250f852C6c6bf90434AB21A00f02833a4af",
+  AXIS: "0x5bE75e3b0aFf5D1A042A5363Ae36AcB1d6d755ea",
+  BNKR: "0x22aF33FE49fD1Fa80c7149773dDe5890D3c76F3b",
+  CLANKER: "0x1bc0c42215582d5A085795f4baDbaC3ff36d1Bcb",
+  AERO: "0x940181a94A35A4569E4529A3CDfB74e38FD98631",
+  VIRTUAL: "0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b",
+  MORPHO: "0xBAa5CC21fd487B8Fcc2F632f3F4E8D37262a0842",
+};
+const BASE_STOCK = /^0xb20{20}[0-9a-f]{18}$/i;
+/** Robinhood's stock tokens are all beacon proxies of this one beacon (EIP-1967's beacon slot holds it), read on the chain. */
+export const RH_STOCK_BEACON = "0xe10b6f6B275de231345c20D14Ab812db62151b00";
+const BEACON_SLOT = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50";
+/** The most a bridge's guaranteed payout may be under 1:1 (money for money, ETH for ETH) or ETH's Chainlink price: our 1%
+ *  fee, Relay's 1% slippage and its own cost, as the API holds Relay's quote (and 1% more between ETH and money). */
+export const BRIDGE_FEE_BPS = 100n;
+const BRIDGE_MAX_SHORT_BPS = 300n;
+const BRIDGE_MAX_SHORT_ETH_BPS = 400n;
+/** Basenames' registry on Base, read only: a name's resolver, then its address. */
+const BASENAME_REGISTRY = "0xB94704422c2a1E396835A571837Aa5AE53285a95";
+/** A basket's box may hold at most this many times what its maker's own box held of each token (a 75% price fall since). */
+const BASKET_ITEM_MAX_X = 4n;
 /** A leg's maxIn may be what its item costs now and this much more: the API's 0.5% margin and the price's moves since. */
 const LEG_ROOM_BPS = 300n;
 /** Uniswap's Universal Router reads this address as "the router itself", and ALL as "all the router holds". */
@@ -139,6 +182,8 @@ const giftRouterAbi = parseAbi([
   "struct UsdcPermit { uint256 value; uint256 deadline; uint8 v; bytes32 r; bytes32 s; }",
   "struct Pay { uint256 budget; uint256 deadline; uint8 ethVenue; bytes ethPath; UsdcPermit permit; }",
   "function buy(Item[] items, Leg[] legs, uint32 boxes, address[] recipients, Options opt, Pay pay) payable",
+  // 1.5.2: more boxes on your own gift link (the router calls the gift box's topUpFor with your wallet as its creator)
+  "function topUp(uint256 batchId, uint32 extra, Leg[] legs, uint32 maxFeeBps, address frontend, uint16 frontendBps, Pay pay) payable",
 ]);
 const routerAbi = parseAbi(["function multicall(bytes[] data) payable"]);
 // Uniswap's SwapRouter02: its multicall carries the deadline, its exactInput takes none
@@ -199,6 +244,11 @@ const batchOwnerAbi = parseAbi(["function batchOf(uint256 batchId) view returns 
 const giftSettingsAbi = parseAbi(["function settings() view returns (address feeWallet, uint32 feeBps, bool paused, address verifier, address renderer, uint8 maxSticker, uint256 boxesMade, uint256 batchesMade)"]);
 const giftBatchAbi = parseAbi(["function batchOf(uint256 batchId) view returns (address creator, uint40 createdAt, uint8 gateKind, address linkKey, uint32 boxes, uint32 unclaimed, uint40 claimFrom, uint40 claimUntil, bytes32 gate, bytes32 design, bytes32 messageHash)"]);
 const feedAbi = parseAbi(["function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)"]);
+const ownerAbi = parseAbi(["function owner() view returns (address)"]);
+// a Robinhood Chain box's settings: its ETH/USD feed, the one the boxes and the API price ETH by there
+const rhParamsAbi = parseAbi(["function params() view returns ((address usdg,address beacon,address ethUsdFeed,address treasury,address feeWallet,address module,uint16 feeBps,uint16 jackpotBps,bool mintStopped,bool paused,uint64 basePrice,uint64 openFeeUsd,uint16 currentConfigId,uint256 configCount,uint256 nextTokenId,uint256 nextBatchId,uint256 sealedCount,uint256 pendingBatches,uint256 jackpotPot,uint256 price,uint256 jackpotPrize,uint64 minVaultUsd))"]);
+const registryAbi = parseAbi(["function resolver(bytes32 node) view returns (address)"]);
+const resolverAbi = parseAbi(["function addr(bytes32 node) view returns (address)"]);
 const giftItemsAbi = parseAbi(["function batchItems(uint256 batchId) view returns ((address token, uint256 amount)[])"]);
 // the quoters as views (they revert inside and catch), as the site reads them
 const pathQuoterAbi = parseAbi(["function quoteExactOutput(bytes path, uint256 amountOut) view returns (uint256 amountIn, uint160[] a, uint32[] b, uint256 c)"]);
@@ -248,10 +298,10 @@ const VAULT_ACTIONS = ["partner_create", "pool_withdraw", "partner_manager", "ca
 const VAULT_ACTION_OF = { create: "partner_create", withdraw: "pool_withdraw", manager: "partner_manager", launch: "campaign_launch", raise: "campaign_raise", cancel: "campaign_cancel", claim: "campaign_claim" };
 
 /** The actions a plan can be, and which of them are checked against the chain itself. */
-export const ACTIONS = ["buy", "open", "send", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_claim", "gift_open", "gift_take_back", ...VAULT_ACTIONS];
-const READS_CHAIN = new Set(["buy", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, ...VAULT_ACTIONS]);
+export const ACTIONS = ["buy", "open", "send", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_claim", "gift_open", "gift_take_back", "gift_top_up", ...VAULT_ACTIONS];
+const READS_CHAIN = new Set(["buy", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS]);
 /** The actions whose plan 1.3.0 builds differently from 1.2.0 (and the vault's, 1.5.0's own): their request must name this version. */
-const NEEDS_SKILL = new Set(["gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, ...VAULT_ACTIONS]);
+const NEEDS_SKILL = new Set(["gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS]);
 
 /** What a request body asks for, by its shape: the plan must be that, whatever it calls itself. */
 export function actionOf(r) {
@@ -275,6 +325,8 @@ export function actionOf(r) {
   // { wallet, chain, box } with no ids: open every sealed box of that kind the wallet holds (a recipient or a link
   // in it means another action written wrong, never an open)
   if (r.ids === undefined && r.to === undefined && r.batchId === undefined && r.chain !== undefined && r.box !== undefined) return "open";
+  // more boxes on a link: its batch, how many and how they are paid; never items, a link or recipients (a gift's own)
+  if (r.batchId !== undefined && r.boxes !== undefined && r.payWith !== undefined && r.signature === undefined && r.items === undefined && r.link === undefined && r.to === undefined) return "gift_top_up";
   if (r.batchId !== undefined && r.signature !== undefined) return "gift_claim";
   if (r.batchId !== undefined) return "gift_take_back";
   return null;
@@ -289,6 +341,9 @@ const nameOf = (chainId, address) => Object.entries(PINNED[chainId] ?? {}).find(
 const hexBytes = (hex) => (hex.length > 2 ? hex.slice(2).match(/../g).map((b) => parseInt(b, 16)) : []);
 const isAddr = (v) => typeof v === "string" && isAddress(v, { strict: false });
 const an = (word) => `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
+/** The chain refused the call (a revert), as against an RPC that failed or a wallet short of gas money. */
+const reverted = (e) => e instanceof BaseError && !e.walk((x) => x instanceof InsufficientFundsError)
+  && !!e.walk((x) => x instanceof ContractFunctionRevertedError || x instanceof ExecutionRevertedError || (x instanceof RpcRequestError && x.code === ExecutionRevertedError.code));
 
 /** A decimal amount in a token's units: "2" USDC is 2000000. */
 function units(v, decimals, field) {
@@ -353,12 +408,12 @@ function pathTokens(path, where) {
 /** Each step decoded: an exact approve on a token, or a call on a pinned contract, nothing else. */
 function decodeStep(s, i, chainId) {
   const n = `step ${i + 1}`;
-  if (s?.chainId !== chainId) stop(`${n} is for chain ${s?.chainId}, not ${CHAIN_NAME[chainId]} (${chainId})`);
+  if (s?.chainId !== chainId) stop(`${n} is for chain ${clean(s?.chainId, 20)}, not ${CHAIN_NAME[chainId]} (${chainId})`);
   if (!isAddr(s.to) || typeof s.data !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(s.data)) stop(`${n} is malformed`);
   if (typeof s.value !== "string" || !/^\d+$/.test(s.value)) stop(`${n}'s value is not wei as a decimal string`);
   const value = BigInt(s.value);
   // the same amount in ETH, for a wallet that takes ETH (Bankr's agent): never a different number from the wei
-  if (s.valueEth !== undefined && s.valueEth !== formatEther(value)) stop(`${n}'s valueEth is ${String(s.valueEth).slice(0, 40)}, not its value of ${formatEther(value)} ETH`);
+  if (s.valueEth !== undefined && s.valueEth !== formatEther(value)) stop(`${n}'s valueEth is ${clean(s.valueEth, 40)}, not its value of ${formatEther(value)} ETH`);
   const data = strip(chainId, s.data);
   const name = nameOf(chainId, s.to);
   if (!name) {
@@ -411,9 +466,10 @@ function wordsFor(pub, chainId) {
     if (!known.has(token)) {
       const [d, s] = await Promise.all([
         pub.readContract({ address: token, abi: erc20Abi, functionName: "decimals" }),
-        pub.readContract({ address: token, abi: erc20Abi, functionName: "symbol" }).catch(() => token),
+        pub.readContract({ address: token, abi: erc20Abi, functionName: "symbol" }).catch(() => null),
       ]);
-      known.set(token, [d, s]);
+      // a token's symbol is its deployer's text: cleaned before it is printed (29 Nov 2026), its address when it has none
+      known.set(token, [d, clean(s, 20) || token]);
     }
     const [d, s] = known.get(token);
     return `${formatUnits(amount, d)} ${s}`;
@@ -434,7 +490,9 @@ function bridgeTo(r, fromChainId) {
 
 /** The EIP-712 types of a Relay v1 order, as Relay's settlement SDK hashes it into the id its deposit carries
  *  (relayprotocol/relay-settlement, packages/sdk/src/order, `getOrderId`). */
-/** The solver Relay's orders name (every quote on 27 Nov 2026, both chains, all four directions): another one goes to review. */
+/** The solver Relay's orders name (every quote on 27 Nov 2026 and 29 Nov 2026, both chains, all four directions): an order
+ *  naming another stops (29 Nov 2026; it went to review before) - its refunds' minimum is 0, so a solver Relay does not
+ *  run could take the deposit and refund nothing. */
 const RELAY_SOLVERS = ["0xf70da97812cb96acdf810712aa562db8dfa3dbef"];
 
 const RELAY_ORDER_TYPES = {
@@ -450,12 +508,13 @@ const RELAY_ORDER_TYPES = {
 /**
  * Relay's order behind a bridge's deposit (`summary.route.order`): it must hash to the deposit's id, take exactly the
  * deposit (this chain, token and amount), pay only `me` on the other chain in the token asked at least the summary's
- * minimum, carry no calls and refund only `me`, in what was sent or what was asked. Returns the least it pays and the
- * solver it names.
+ * minimum and `want.floor` (read here, never the API's word), carry no calls, refund only `me` - in what was sent or what
+ * was asked, with one refund at least in what was sent on the chain it leaves - name Relay's solver and carry no fee but
+ * ours, 1% of the deposit at most. Returns the least it pays.
  */
 function relayOrder(o, id, want, n) {
   if (!o || typeof o !== "object") stop(`${n}: the plan carries no Relay order (summary.route.order), so where the bridge pays can not be checked: do not send it`);
-  if (o.version !== "v1") stop(`${n}: Relay's order is version ${String(o.version).slice(0, 20)}, which this file does not read`);
+  if (o.version !== "v1") stop(`${n}: Relay's order is version ${clean(o.version, 20)}, which this file does not read`);
   const hex = (v, f) => {
     if (typeof v !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(v)) stop(`Relay's order: ${f} is not hex`);
     return v.toLowerCase();
@@ -500,27 +559,43 @@ function relayOrder(o, id, want, n) {
   if (data.inputs.length !== 1) stop(`Relay's order takes ${data.inputs.length} payments, not the one deposit`);
   const [input] = data.inputs;
   if (input.payment.chainId !== want.from.chain || !same(input.payment.currency, want.from.address) || input.payment.amount !== want.amount) stop("Relay's order takes another chain, token or amount than the deposit");
-  // where it refunds: only you, in what you sent or what you asked for
+  // where it refunds: only you, in what you sent or what you asked for, and at least once in what you sent where you sent it
+  // (29 Nov 2026: an order with no refunds passed, and the line said "refunds only to your wallet"). Relay writes each
+  // refund's minimumAmount as 0 (every quote on 29 Nov 2026), so it can't be held to more
   for (const x of input.refunds) {
     if (!same(x.recipient, want.me)) stop(`Relay's order refunds ${x.recipient}, not your wallet`);
     const ok = (x.chainId === want.from.chain && same(x.currency, want.from.address)) || (x.chainId === want.to.chain && same(x.currency, want.to.address));
-    if (!ok) stop(`Relay's order refunds in ${x.currency} on ${x.chainId}, not in what you sent or asked for`);
+    if (!ok) stop(`Relay's order refunds in ${x.currency} on ${clean(x.chainId, 20)}, not in what you sent or asked for`);
   }
+  if (!input.refunds.some((x) => x.chainId === want.from.chain && same(x.currency, want.from.address))) stop("Relay's order has no refund to your wallet in what you sent: if nobody fills it, nothing comes back");
+  // its fees: ours only (Relay's own cost is in its price, and its orders carry none), 1% of the deposit at most
+  let fees = 0n;
+  for (const f of data.fees) {
+    if (!same(f.recipient, FEE_WALLET)) stop(`Relay's order pays a fee to ${f.recipient}, not the fee wallet`);
+    if (f.recipientChainId !== want.from.chain || f.currencyChainId !== want.from.chain || !same(f.currency, want.from.address)) stop("Relay's order takes a fee in other than what you sent");
+    fees += f.amount;
+  }
+  if (fees * 10_000n > want.amount * BRIDGE_FEE_BPS) stop(`Relay's order takes ${formatUnits(fees, want.from.decimals)} ${want.from.symbol} in fees, over 1% of the deposit`);
+  if (!RELAY_SOLVERS.some((x) => same(x, data.solver))) stop(`Relay's order names solver ${data.solver}, not the one Relay's quotes name: build the plan again`);
   // what it pays: only you, on the chain and in the token asked, at least the summary's minimum, with no calls
-  if (data.output.chainId !== want.to.chain) stop(`Relay's order pays on ${data.output.chainId}, not ${want.to.chain}`);
+  if (data.output.chainId !== want.to.chain) stop(`Relay's order pays on ${clean(data.output.chainId, 20)}, not ${want.to.chain}`);
   if (data.output.calls.length) stop("Relay's order makes calls on the other chain");
   if (data.output.payments.length !== 1) stop(`Relay's order makes ${data.output.payments.length} payments, not one to your wallet`);
   const [p] = data.output.payments;
   if (!same(p.recipient, want.me)) stop(`Relay's order pays ${p.recipient}, not your wallet`);
   if (!same(p.currency, want.to.address)) stop(`Relay's order pays in ${p.currency}, not ${want.to.symbol}`);
   if (p.minimumAmount < want.min) stop(`Relay's order guarantees ${formatUnits(p.minimumAmount, want.to.decimals)} ${want.to.symbol}, under the summary's minimumOut`);
-  return { min: p.minimumAmount, solver: data.solver };
+  // the minimum itself, against a price read here (29 Nov 2026: it was the API's word, and 1 unit passed)
+  if (p.minimumAmount < want.floor) stop(`Relay's order guarantees ${formatUnits(p.minimumAmount, want.to.decimals)} ${want.to.symbol}, under the ${formatUnits(want.floor, want.to.decimals)} the deposit is worth less the bridge's limit (${want.fair})`);
+  return { min: p.minimumAmount };
 }
 
 /**
  * The token a request names: ETH and the chain's money by name, anything else by its address or by the symbol the
- * token itself answers on the chain. A token the API picked for a symbol goes to `review`: a look-alike can carry any
- * symbol, so check its address against a list you trust.
+ * token itself answers on the chain. A token the API picked for a ticker must also be one only the real token can be
+ * (29 Nov 2026: any token calling itself NVDAc passed): on Base a token of BASE_TOKENS at its pinned address, else a
+ * tokenized stock's 0xb2 address; on Robinhood Chain a beacon proxy of Robinhood's stock token beacon. A stock still goes
+ * to `review`: check its address against Coinbase's or Robinhood's own list.
  */
 async function tokenOf(c, asked, claimed, field) {
   const m = MONEY[c.chainId];
@@ -528,7 +603,7 @@ async function tokenOf(c, asked, claimed, field) {
   if (/^eth$/i.test(asked) || same(asked, zeroAddress)) return { address: zeroAddress, decimals: 18, symbol: "ETH", kind: "eth" };
   if (same(asked, m.symbol) || same(asked, m.address)) return { address: getAddress(m.address), decimals: 6, symbol: m.symbol, kind: "money" };
   const byAddress = isAddr(asked);
-  if (byAddress && claimed && !same(claimed, asked)) stop(`${field}: the plan names ${claimed}, not ${asked}`);
+  if (byAddress && claimed && !same(claimed, asked)) stop(`${field}: the plan names ${clean(claimed, 42)}, not ${asked}`);
   if (!byAddress && !isAddr(claimed)) stop(`${field}: the plan does not say which token ${asked} is`);
   const address = getAddress(byAddress ? asked : claimed);
   if (same(address, m.weth)) stop(`${field}: name ETH, not WETH`);
@@ -536,18 +611,78 @@ async function tokenOf(c, asked, claimed, field) {
     c.pub.readContract({ address, abi: erc20Abi, functionName: "decimals" }),
     c.pub.readContract({ address, abi: erc20Abi, functionName: "symbol" }),
   ]);
+  const shown = clean(symbol, 20) || address;
+  if (byAddress) return { address, decimals: Number(decimals), symbol: shown, kind: "stock" };
   // on Base a stock's ticker finds its tokenized stock ("NVDA" is NVDAc), as the API and a Swap tab link take it
-  if (!byAddress && !same(symbol, asked) && !(c.chainId === 8453 && same(symbol, `${asked}c`))) stop(`${field}: ${address} is ${symbol}, not ${asked}`);
-  if (!byAddress) c.review.push(`${field}: the API says ${asked} is ${address}: check it against a list you trust (Coinbase's tokenized stocks on Base, Robinhood's stock token registry on Robinhood Chain, a token's own site)`);
-  return { address, decimals: Number(decimals), symbol, kind: "stock" };
+  if (!same(symbol, asked) && !(c.chainId === 8453 && same(symbol, `${asked}c`))) stop(`${field}: ${address} is ${shown}, not ${clean(asked, 32)}`);
+  if (c.chainId === 8453) {
+    const pinned = Object.entries(BASE_TOKENS).find(([k]) => same(k, asked) || same(k, symbol));
+    if (pinned) {
+      if (!same(pinned[1], address)) stop(`${field}: ${pinned[0]} on Base is ${pinned[1]}, and the plan names ${address}: a look-alike`);
+      c.lines.push(`${field}: ${pinned[0]} is the token at the address this file pins for it`);
+      return { address, decimals: Number(decimals), symbol: shown, kind: "stock" };
+    }
+    if (!BASE_STOCK.test(address)) stop(`${field}: ${address} is not a tokenized stock on Base (their addresses start 0xb2 and twenty zeros): the plan names a look-alike of ${clean(asked, 32)}`);
+  } else {
+    const slot = await c.pub.getStorageAt({ address, slot: BEACON_SLOT });
+    if (typeof slot !== "string" || !same(`0x${slot.slice(-40)}`, RH_STOCK_BEACON)) stop(`${field}: ${address} is not a Robinhood stock token (it does not run on Robinhood's stock token beacon): the plan names a look-alike of ${clean(asked, 32)}`);
+  }
+  c.review.push(`${field}: the API says ${clean(asked, 32)} is ${address}, a ${c.chainId === 8453 ? "tokenized stock's address on Base" : "Robinhood stock token"}: check it against ${c.chainId === 8453 ? "Coinbase's list of tokenized stocks" : "Robinhood's stock token registry"}`);
+  return { address, decimals: Number(decimals), symbol: shown, kind: "stock" };
+}
+
+/** viem's ENS normalizer, loaded only when a name is asked (most plans name none). */
+let normalizer;
+const nonZero = (a) => isAddr(a) && !same(a, zeroAddress);
+
+/**
+ * A name (x.base.eth, x.eth) resolved on your own clients, as the SDK resolves it (29 Nov 2026: the API's answer was
+ * review only): a basename on your Base client (Basenames' registry, then the name's resolver), any other .eth name on
+ * your Ethereum client (`clients[1]`). `{ address, on }` it resolves; `{ none, on }` it surely does not; `{ why }` it
+ * can't be told here.
+ */
+async function nameTo(c, raw) {
+  normalizer ??= import("viem/ens").then((m) => m.normalize);
+  let name;
+  try {
+    name = (await normalizer)(String(raw).trim());
+  } catch {
+    return { none: true, on: "Base" };
+  }
+  const basename = /\.base\.eth$/.test(name);
+  const baseClient = c.clients[8453];
+  const main = c.clients[1] ?? c.clients.mainnet;
+  if (baseClient) {
+    try {
+      const node = namehash(name);
+      const resolver = await baseClient.readContract({ address: BASENAME_REGISTRY, abi: registryAbi, functionName: "resolver", args: [node] });
+      if (nonZero(resolver)) {
+        const address = await baseClient.readContract({ address: resolver, abi: resolverAbi, functionName: "addr", args: [node] });
+        if (nonZero(address)) return { address: getAddress(address), on: "Base" };
+      }
+      if (basename) return { none: true, on: "Base" };
+    } catch {
+      if (basename) return { why: "your Base client did not answer" };
+    }
+  } else if (basename) return { why: "no Base client was given" };
+  if (!main) return { why: "an ENS name resolves on Ethereum, and no Ethereum client (clients[1], MAINNET_RPC_URL) was given" };
+  try {
+    const address = await main.getEnsAddress({ name });
+    return nonZero(address) ? { address: getAddress(address), on: "Ethereum" } : { none: true, on: "Ethereum" };
+  } catch {
+    return { why: "your Ethereum client did not answer" };
+  }
 }
 
 /**
  * Checks `plan` (an answer of the agent API) for `wallet` against `request`, the body you sent: the plan must be what
  * that body asks for. `action` (optional) must agree with the body. `linkKeyAddress`: the address of a gift link's key
- * you made. `managerPays`: your human said yes to paying for a launch or a raise of a partner your wallet only manages. `clients`: viem public clients by chain id (swaps, bridges, buys, settles and gifts need them).
+ * you made. `managerPays`: your human said yes to paying for a launch or a raise of a partner your wallet only manages.
+ * `maxBoxUsd`: the most your human pays for one box of a basket, in dollars (also read from the request's own `maxBoxUsd`).
+ * `clients`: viem public clients by chain id (swaps, bridges, buys, settles and gifts need them; `1`, Ethereum's, only
+ * resolves .eth names).
  */
-export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress, managerPays = false, clients, now = Math.floor(Date.now() / 1000) } = {}) {
+export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress, managerPays = false, maxBoxUsd, clients, now = Math.floor(Date.now() / 1000) } = {}) {
   const out = { lines: [], review: [], unchecked: [], expect: null };
   try {
     if (!isAddr(wallet)) stop("give your wallet's address");
@@ -561,9 +696,8 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     if (request.skill !== undefined && request.skill !== VERSION) stop(`the request names skill ${String(request.skill).slice(0, 20)}, and this file is ${VERSION}`);
     if (NEEDS_SKILL.has(kind) && request.skill !== VERSION) stop(`send "skill": "${VERSION}" with the request: without it the API answers as skill 1.2.0, through a router this file does not pin`);
     if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps) || plan.steps.length === 0) stop("the plan has no steps");
-    if (plan.action !== kind) stop(`you asked for ${an(kind)} and the plan is ${an(String(plan.action))}`);
-    // a launch's chain is the prize's; every other vault action names its own (never the plan's word: security review,
-    // 27 Nov 2026)
+    if (plan.action !== kind) stop(`you asked for ${an(kind)} and the plan is ${an(clean(plan.action, 40))}`);
+    // a launch's chain is the prize's; every other vault action names its own (never the plan's word)
     const chainName = kind === "swap" || kind === "bridge" ? request.from?.chain : kind.startsWith("gift") || kind === "basket_buy" ? "base"
       : kind === "campaign_launch" ? request.prize?.chain : kind === BASKET_CREATE ? "base" : request.chain;
     const chainId = CHAIN_ID[chainName];
@@ -571,10 +705,10 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     if (plan.validUntil !== undefined && !(typeof plan.validUntil === "number" && Number.isSafeInteger(plan.validUntil))) stop("the plan's validUntil is not unix seconds");
     if (plan.validUntil !== undefined && !(plan.validUntil > now)) stop("the plan is past its validUntil: build it again");
     if (plan.validUntil !== undefined && plan.validUntil > now + 2 * 3_600) stop("the plan's validUntil is hours away: no plan lasts that long");
-    if (plan.summary?.fee?.to !== undefined && !same(plan.summary.fee.to, FEE_WALLET)) stop(`the summary's fee goes to ${plan.summary.fee.to}, not the fee wallet`);
+    if (plan.summary?.fee?.to !== undefined && !same(plan.summary.fee.to, FEE_WALLET)) stop(`the summary's fee goes to ${clean(plan.summary.fee.to, 42)}, not the fee wallet`);
     const pub = clients?.[chainId];
     if (READS_CHAIN.has(kind) && !pub) stop(`${an(kind)} is checked against the chain: run with chain reads (drop --offline)`);
-    const c = { kind, me, plan, request, chainId, pub, now, linkKeyAddress, managerPays: managerPays === true, out, review: out.review, lines: out.lines, unchecked: out.unchecked, words: wordsFor(pub, chainId) };
+    const c = { kind, me, plan, request, chainId, pub, clients: clients ?? {}, now, linkKeyAddress, managerPays: managerPays === true, maxBoxUsd, out, review: out.review, lines: out.lines, unchecked: out.unchecked, words: wordsFor(pub, chainId) };
     c.steps = plan.steps.map((s, i) => decodeStep(s, i, chainId));
     await CHECKS[kind](c);
     return { ok: true, problems: [], ...out, unchecked: [...new Set(out.unchecked)] };
@@ -642,7 +776,13 @@ const CHECKS = {
     if (isAddr(to)) {
       if (!same(s.args[0], to)) stop(`${s.n} sends to ${s.args[0]}, not ${to}`);
     } else if (typeof to === "string" && to) {
-      c.review.push(`${s.n} sends to ${s.args[0]}, which the API resolved from ${to.slice(0, 80)}: check it is the wallet meant`);
+      // a name is resolved here on your own clients (29 Nov 2026: it was the API's word, review only)
+      const got = await nameTo(c, to);
+      if (got.address) {
+        if (!same(got.address, s.args[0])) stop(`${s.n} sends to ${s.args[0]}, and ${clean(to, 80)} is ${got.address} on your ${got.on} client`);
+        c.lines.push(`${s.n}: ${clean(to, 80)} is ${got.address} on your ${got.on} client`);
+      } else if (got.none) stop(`${clean(to, 80)} is no wallet on your ${got.on} client: send to an address`);
+      else c.review.push(`${s.n} sends to ${s.args[0]}, which the API resolved from ${clean(to, 80)}; it could not be resolved here (${got.why}): check it is the wallet meant`);
     } else stop("request.to is missing");
     c.lines.push(`${s.n}: send sealed boxes ${s.args[1].join(", ")} to ${s.args[0]}`);
   },
@@ -654,8 +794,25 @@ const CHECKS = {
     noEth(s);
     const id = int(c.request.id, "request.id");
     if (!s.args[1].includes(id)) stop(`${s.n} settles a batch without box ${id}`);
-    const batch = await c.pub.readContract({ address: PINNED[c.chainId][box], abi: batchOwnerAbi, functionName: "batchOf", args: [s.args[0]] });
+    const address = PINNED[c.chainId][box];
+    const batch = await c.pub.readContract({ address, abi: batchOwnerAbi, functionName: "batchOf", args: [s.args[0]] });
     if (!same(batch.owner, c.me)) stop(`${s.n} settles batch ${s.args[0]}, which another wallet opened`);
+    // a settle by its owner forfeits the prize of a stock that can't be sent now, where the box's own owner's settle
+    // waits (it reverts): simulated as that owner, as the SDK's settlePlan does (29 Nov 2026: unchecked before)
+    if (s.fn !== "cancelStuck") {
+      if (c.request.acceptForfeit !== undefined && c.request.acceptForfeit !== true) stop("request.acceptForfeit is true or left out");
+      if (c.request.acceptForfeit === true) c.lines.push(`${s.n}: your request accepts losing the prize of any stock that can't be sent now (acceptForfeit)`);
+      else {
+        const admin = await c.pub.readContract({ address, abi: ownerAbi, functionName: "owner" });
+        try {
+          await c.pub.simulateContract({ address, abi: ABI_OF[c.chainId][box], functionName: s.fn, args: s.args, account: admin });
+        } catch (e) {
+          if (reverted(e)) stop(`${s.n} would forfeit prizes: a stock in this batch can't be sent right now, and settling it yourself loses those prizes while Gifted Stock waits and pays them later. Read the box again later; send "acceptForfeit": true only if your human accepts losing them`);
+          throw e;
+        }
+        c.lines.push(`${s.n}: no prize is forfeit (the box's own settle of this batch goes through now)`);
+      }
+    }
     c.lines.push(`${s.n}: ${s.fn === "cancelStuck" ? "return to sealed" : "settle"} batch ${s.args[0]} (boxes ${s.args[1].join(", ")})`);
   },
 
@@ -712,21 +869,36 @@ const CHECKS = {
       id = last.args[3];
     }
     // the payout: the deposit's id is Relay's order's EIP-712 hash, so the order the plan carries is the one this deposit
-    // funds, and it is checked here, not taken on Relay's or the API's word (Bankr review of BankrBot/skills#859, 27 Nov
-    // 2026: before, only the deposit was checked and a plan whose deposit funded another order passed)
+    // funds, and it is checked here, not taken on Relay's or the API's word (before, only the deposit was
+    // checked and a plan whose deposit funded another order passed)
     const min = units(c.plan.summary?.to?.minimumOut, to.decimals, "summary.to.minimumOut");
     if (min === 0n) stop("the summary's minimumOut is 0");
-    const { min: paid, solver } = relayOrder(c.plan.summary?.route?.order, id, { me: c.me, from: { chain: r.from.chain, address: from.address }, to, amount, min }, last.n);
-    // the order's solver fills or refunds it: one Relay's quotes never name could refund nothing (its refunds' minimum is
-    // 0), so it waits for your human (security review, 27 Nov 2026)
-    if (!RELAY_SOLVERS.some((x) => same(x, solver))) c.review.push(`Relay's order names solver ${solver}, not the one Relay's quotes name: build the plan again, or check with Relay it is theirs`);
+    // what the deposit is worth on the other side, read here: 1:1 for money or ETH on both sides, else at ETH's Chainlink
+    // price; the payout may be under it by our fee, Relay's slippage and its cost, as the API holds Relay's quote
+    const ethOut = to.address === zeroAddress;
+    const priced = (from.kind === "eth") !== ethOut;
+    let fair;
+    let how;
+    if (!priced) {
+      fair = from.kind === "eth" ? amount : (amount * 10n ** BigInt(to.decimals)) / 10n ** BigInt(from.decimals);
+      how = from.kind === "eth" ? "ETH for ETH" : "a dollar for a dollar";
+    } else {
+      const eth8 = await bridgeEthPrice(c);
+      fair = from.kind === "eth" ? (amount * eth8) / 10n ** 20n : (amount * 10n ** 20n) / eth8;
+      how = `ETH at $${formatUnits(eth8, 8)}, Chainlink's price on ${CHAIN_NAME[c.chainId]}`;
+    }
+    const short = priced ? BRIDGE_MAX_SHORT_ETH_BPS : BRIDGE_MAX_SHORT_BPS;
+    const floor = (fair * (10_000n - short)) / 10_000n;
+    const limit = `${how}, ${Number(short) / 100}% at most under it`;
+    const { min: paid } = relayOrder(c.plan.summary?.route?.order, id, { me: c.me, from: { chain: r.from.chain, address: from.address, decimals: from.decimals, symbol: from.symbol }, to, amount, min, floor, fair: limit }, last.n);
     c.out.expect = { spend: [{ token: from.address, amount }], gain: [] };
-    c.lines.push(`${last.n}: deposit ${await c.words(from.address, amount)} with Relay for its order ${id}: at least ${formatUnits(paid, to.decimals)} ${to.symbol} to your wallet on ${CHAIN_NAME[CHAIN_ID[to.chain]]}, refunds only to your wallet`);
-    c.unchecked.push("whether the minimum is a fair price: compare summary.to.minimumOut with a price you trust");
+    c.lines.push(`${last.n}: deposit ${await c.words(from.address, amount)} with Relay for its order ${id}: at least ${formatUnits(paid, to.decimals)} ${to.symbol} to your wallet on ${CHAIN_NAME[CHAIN_ID[to.chain]]} (${limit}), Relay's own solver, no fee but ours, a refund to your wallet if nobody fills it`);
+    c.unchecked.push("a refund's least amount: Relay's orders write it as 0, and Relay's solver refunds what it does not fill");
   },
 
   gift_create: (c) => gift(c, false),
   gift_link_create: (c) => gift(c, true),
+  gift_top_up: (c) => topUp(c),
   basket_buy: (c) => basket(c),
 
   // a new basket's first box: a gift to your own wallet of the items asked, the basket's tag as its note, no text on the
@@ -812,7 +984,7 @@ const CHECKS = {
     if (t.startsAt < starts || t.startsAt > Math.max(starts, c.now + 600)) stop(`${last.n}'s campaign starts ${new Date(t.startsAt * 1000).toISOString()}, not as saved (${p.startsAt})`);
     if (!(t.endsAt > c.now)) stop(`${last.n}'s campaign has already ended`);
     if (!(t.startsAt < t.endsAt)) stop(`${last.n}'s campaign starts after it ends`);
-    // the window itself, as the site keeps it (a start can be any time ahead: bug review, 27 Nov 2026)
+    // the window itself, as the site keeps it (a start can be any time ahead)
     if (t.endsAt - Math.max(t.startsAt, c.now) > 30 * DAY + 3_600) stop(`${last.n}'s campaign runs over 30 days`);
     const role = await partnerRole(c, t.partnerId, last.n);
     const who = role.who;
@@ -963,8 +1135,8 @@ const CHECKS = {
 };
 
 /**
- * The vault ids a request names, as the chain gave them to you (security review, 27 Nov 2026: a plan for another partner
- * your wallet merely manages, or another campaign of yours, passed): `partnerId` from your createPartner receipt's
+ * The vault ids a request names, as the chain gave them to you (so a plan for another partner
+ * your wallet merely manages, or another campaign of yours, can't pass): `partnerId` from your createPartner receipt's
  * PartnerCreated (or the partner's vault page), `campaignId` from the launch receipt's CampaignLaunched.
  */
 function askedId(r, field) {
@@ -988,20 +1160,29 @@ async function runsPartner(c, id, n) {
 }
 async function partnerRole(c, id, n) {
   const p = await vaultRead(c, "partnerOf", [id]);
-  if (same(p.owner, c.me)) return { who: "yours", owner: getAddress(p.owner) };
-  if (await vaultRead(c, "isPartnerManager", [id, c.me])) return { who: "you manage it", owner: getAddress(p.owner) };
+  // who runs the partner is read on your RPC alone: it is only as true as that RPC
+  c.unchecked.push("who owns and manages the partner is read through your own RPC: use one you trust");
+  const pending = nonZero(p.pendingOwner) ? getAddress(p.pendingOwner) : null;
+  if (same(p.owner, c.me)) return { who: "yours", owner: getAddress(p.owner), pending };
+  if (await vaultRead(c, "isPartnerManager", [id, c.me])) return { who: "you manage it", owner: getAddress(p.owner), pending };
   stop(`${n} is for partner #${id}, which your wallet neither owns nor manages on ${CHAIN_NAME[c.chainId]}`);
 }
 
 /**
- * A launch or a raise your wallet pays for (boxes bought, a campaign fee) on a partner it only manages (1.5.1; founder, 29
- * Nov 2026: "Accept + skill 1.5.1"): its owner can cancel before the start and take back the boxes you paid for, so it
+ * A launch or a raise your wallet pays for (boxes bought, a campaign fee) on a partner it only manages (1.5.1): its owner can cancel before the start and take back the boxes you paid for, so it
  * stops unless your human said yes (--manager-pays). Paying nothing (all from the pool, no fee) passes.
  */
 function managerGuard(c, role, id, quoted) {
+  // the owner the summary shows your human must be the chain's (29 Nov 2026): a plan that names another can't be trusted
+  // for the rest
+  const said = c.plan.summary?.managedFor?.owner;
+  if (said !== undefined && (role.who === "yours" || !same(said, role.owner))) {
+    stop(`the summary says partner #${id} is run by ${clean(said, 42)}, and on ${CHAIN_NAME[c.chainId]} ${role.who === "yours" ? "your wallet owns it" : `its owner is ${role.owner}`}`);
+  }
+  const partner = typeof c.request.slug === "string" && c.request.slug ? clean(c.request.slug, 40) : `partner #${id}`;
+  if (role.pending && !same(role.pending, c.me)) c.lines.push(`${partner}'s ownership is being handed to ${role.pending}: once it accepts, it owns the pool and its campaigns`);
   if (role.who === "yours") return;
   const pays = quoted.some((q) => q.quote.units > 0n || q.quote.wei > 0n);
-  const partner = typeof c.request.slug === "string" && c.request.slug ? c.request.slug : `partner #${id}`;
   if (pays && !c.managerPays) stop(`you manage ${partner} for owner ${role.owner}: the owner can cancel and take the boxes you pay for. Stop here and ask your human whether they trust that owner with this money; never go on without their yes`);
   c.lines.push(`you manage ${partner} for owner ${role.owner}: the owner can cancel and take the boxes${pays ? " you pay for (your human said yes: --manager-pays)" : ""}`);
 }
@@ -1262,6 +1443,19 @@ async function ethPrice(c) {
   return answer;
 }
 
+/** ETH's price for a bridge between ETH and money, on the chain it leaves: Base's Chainlink feed (an hour old at most), or
+ *  on Robinhood Chain the feed the boxes there price ETH by, as the API reads it (25 hours old at most, as they take it). */
+async function bridgeEthPrice(c) {
+  if (c.chainId === 8453) return ethPrice(c);
+  const { ethUsdFeed } = await c.pub.readContract({ address: PINNED[4663].normalBox, abi: rhParamsAbi, functionName: "params" });
+  const [[, answer, , updatedAt], head] = await Promise.all([
+    c.pub.readContract({ address: ethUsdFeed, abi: feedAbi, functionName: "latestRoundData" }),
+    c.pub.getBlock(),
+  ]);
+  if (!(answer > 0n) || Number(head.timestamp) - Number(updatedAt) > 25 * 3_600) stop("ETH's Chainlink price on Robinhood Chain is missing or too old, so the bridge's payout can't be checked now: try later");
+  return answer;
+}
+
 /** Text from the API in a line this file prints: the characters a name may hold, at most `max` of them. */
 const clean = (v, max) => String(v ?? "").replace(/[^A-Za-z0-9 .,!?'&-]/g, "").slice(0, max);
 /** A box design's title (bytes 13 to 28 of its word), cleaned. */
@@ -1342,10 +1536,9 @@ function v4From(path, item, usdc, where) {
  * with both fees, the deadline within validUntil, no permit; in USDC an exact approval of the budget, in ETH the boxes'
  * ETH and no more than the budget is worth at Chainlink's price and 5%. Returns the budget, the boxes' ETH and ETH's price.
  */
-async function payment(c, { last, items, legs, nb, fees, pay, symbols }) {
+async function payment(c, { last, items, legs, nb, fees, pay, symbols, p = last.args[5] }) {
   const { address: usdc, weth } = MONEY[8453];
   const n = last.n;
-  const p = last.args[5];
   if (c.plan.validUntil === undefined) stop("a gift bought through the router has a validUntil");
   if (legs.length !== items.length) stop(`${n} buys ${legs.length} legs for ${items.length} tokens`);
   let budget = 0n;
@@ -1354,13 +1547,13 @@ async function payment(c, { last, items, legs, nb, fees, pay, symbols }) {
     const leg = legs[i];
     const where = `${n}, leg ${i + 1}`;
     if (same(it.token, usdc) || (same(it.token, zeroAddress) && pay === "eth")) {
-      if (leg.venue !== 0 || leg.path !== "0x" || leg.maxIn !== 0n) stop(`${where} swaps for the ${symbols[i]} it puts in as it is`);
+      if (leg.venue !== 0 || leg.path !== "0x" || leg.maxIn !== 0n) stop(`${where} swaps for the ${clean(symbols[i], 32)} it puts in as it is`);
       if (same(it.token, usdc)) budget += needOf(it.amount, nb, fees);
       else ethItem = needOf(it.amount, nb, fees);
       continue;
     }
     if (same(it.token, weth)) stop(`${where} puts WETH in a box: ETH is the item`);
-    // Aerodrome classic spends all of maxIn whatever the item costs: no plan of ours buys there (review, 13 Nov 2026)
+    // Aerodrome classic spends all of maxIn whatever the item costs: no Gifted Stock plan buys there
     if (leg.venue === 3) stop(`${where} buys on Aerodrome classic, which spends all of maxIn: no Gifted Stock plan does`);
     const bought = same(it.token, zeroAddress) ? weth : it.token;
     if (same(it.token, zeroAddress)) {
@@ -1372,10 +1565,10 @@ async function payment(c, { last, items, legs, nb, fees, pay, symbols }) {
     else stop(`${where} names exchange ${leg.venue}`);
     if (leg.maxIn === 0n) stop(`${where} buys with nothing`);
     // what the item costs now on that path, from the exchange's own quoter: maxIn no more than that and 3%, whoever
-    // priced the amounts (review, 13 Nov 2026: a maxIn left to the API is a price left to it)
+    // priced the amounts (a maxIn left to the API is a price left to it)
     const need = needOf(it.amount, nb, fees);
     const cost = await legCost(c, leg.venue, leg.path, bought, need, where);
-    if (leg.maxIn * 10_000n > cost * (10_000n + LEG_ROOM_BPS) + 10_000n) stop(`${where} may spend ${formatUnits(leg.maxIn, 6)} USDC on its ${symbols[i]}, over 3% above the ${formatUnits(cost, 6)} it costs now`);
+    if (leg.maxIn * 10_000n > cost * (10_000n + LEG_ROOM_BPS) + 10_000n) stop(`${where} may spend ${formatUnits(leg.maxIn, 6)} USDC on its ${clean(symbols[i], 32)}, over 3% above the ${formatUnits(cost, 6)} it costs now`);
     budget += leg.maxIn;
   }
   c.lines.push(`${n}: each item's most to spend is within 3% of what it costs now, on its exchange's own quoter`);
@@ -1464,8 +1657,22 @@ async function gift(c, link) {
       if (i < 0) stop(`${n} gifts to other wallets than the ones asked`);
       left.splice(i, 1);
     }
-    if (left.length !== r.to.filter((t) => !isAddr(t)).length) stop(`${n} gifts to other wallets than the ones asked`);
-    if (left.length) c.review.push(`${n} gifts to ${left.join(", ")}, which the API resolved from names: check each is the wallet meant`);
+    const names = r.to.filter((t) => !isAddr(t));
+    if (left.length !== names.length) stop(`${n} gifts to other wallets than the ones asked`);
+    // each name resolved here on your own clients and matched to a wallet the plan pays (29 Nov 2026: review only before)
+    const unsure = [];
+    for (const name of names) {
+      if (typeof name !== "string" || !name) stop("request.to holds something that is not an address or a name");
+      const got = await nameTo(c, name);
+      if (got.address) {
+        const i = left.indexOf(got.address.toLowerCase());
+        if (i < 0) stop(`${n} does not gift to ${got.address}, which ${clean(name, 80)} is on your ${got.on} client`);
+        left.splice(i, 1);
+        c.lines.push(`${n}: ${clean(name, 80)} is ${got.address} on your ${got.on} client`);
+      } else if (got.none) stop(`${clean(name, 80)} is no wallet on your ${got.on} client: gift to an address`);
+      else unsure.push(`${clean(name, 80)} (${got.why})`);
+    }
+    if (left.length) c.review.push(`${n} gifts to ${left.join(", ")}, which the API resolved from ${unsure.join(", ")}: they could not be resolved here, so check each is the wallet meant`);
     who = `for ${recipients.join(", ")}`;
   }
 
@@ -1476,6 +1683,7 @@ async function gift(c, link) {
   let usdTotal = 0n;
   let allUsd = true;
   const usdAsked = []; // tokens asked in dollars, priced by the API
+  const usdOf = new Map(); // item index -> the dollars asked for it, in USDC's 6 decimals
   for (const want of r.items) {
     const t = typeof want?.token === "string" ? want.token : "";
     const i = unmatched.find((k) => (isAddr(t) ? same(items[k].token, t) : same(symbols[k], t)));
@@ -1493,7 +1701,8 @@ async function gift(c, link) {
         const eth8 = await ethPrice(c);
         if (items[i].amount * eth8 * 100n > usd * 10n ** 20n * 103n) stop(`${n} puts ${formatUnits(items[i].amount, 18)} ETH in each box: over 3% above the $${want.usd} asked at ETH's Chainlink price`);
       } else if (!same(items[i].token, usdc)) usdAsked.push(t);
-      // what the USDC budget pays for: an ETH payer's ETH item comes out of the ETH sent, not the budget (review, 13 Nov 2026)
+      if (!same(items[i].token, usdc)) usdOf.set(i, usd);
+      // what the USDC budget pays for: an ETH payer's ETH item comes out of the ETH sent, not the budget
       if (!(pay === "eth" && same(items[i].token, zeroAddress))) usdTotal += usd;
     }
     if (items[i].amount === 0n) stop(`${n} puts no ${t} in the boxes`);
@@ -1502,13 +1711,58 @@ async function gift(c, link) {
 
   // what pays: the router, buying with USDC or ETH
   const { budget } = await payment(c, { last, items, legs, nb, fees, pay, symbols });
-  if (allUsd && budget > (usdTotal * nb * (10_000n + fees.fee + fees.slot) * 103n) / 1_000_000n) {
+  // each item asked in dollars: its leg spends no more than those dollars for every box, the fee and 3% (29 Nov 2026: the
+  // cap held only when every item was in dollars, so a dollar item beside an amount item could buy any quantity)
+  const capOf = (usd) => (usd * nb * (10_000n + fees.fee + fees.slot) * 103n) / 1_000_000n;
+  for (const [i, usd] of usdOf) {
+    if (legs[i].maxIn > capOf(usd)) stop(`${n}, leg ${i + 1} may spend ${formatUnits(legs[i].maxIn, 6)} USDC on its ${clean(symbols[i], 32)}, over 3% above the $${formatUnits(usd, 6)} asked a box and the fee`);
+  }
+  if (allUsd && budget > capOf(usdTotal)) {
     stop(`${n} may spend ${formatUnits(budget, 6)} USDC, over 3% above the dollars asked and the fee`);
   }
-  if (usdAsked.length) c.review.push(`${n} puts ${each.join(" + ")} in each box, priced by the API from the dollars asked: check it matches`);
-  if (!allUsd) c.review.push(`${n} may spend up to ${formatUnits(budget, 6)} USDC: check it fits the amounts asked`);
+  if (usdOf.size) c.lines.push(`${n}: each item asked in dollars spends no more than its dollars a box, the fee and 3%${allUsd ? "; the whole budget too" : ""}`);
+  if (usdAsked.length) c.review.push(`${n} puts ${each.join(" + ")} in each box, priced by the API from the dollars asked (none can cost over its dollars): check none is far under them`);
+  if (!allUsd) c.review.push(`${n} may spend up to ${formatUnits(budget, 6)} USDC: each amount asked is exact and costs what it costs now, so check this total fits them`);
   const fee = `${fees.fee} bps to the gift box${slotTo ? ` and ${fees.slot} bps app fee to the fee wallet` : ""} on top`;
   c.lines.push(`${n}: make ${boxes} gift box${boxes === 1 ? "" : "es"}, each holding ${each.join(" + ")}, ${who}, ${fee}`);
+}
+
+/**
+ * More boxes on a gift link (1.5.2): the router's topUp of the batch asked, by the number asked. The link is read on the
+ * chain: yours (the router names its caller as the link's creator, and this file holds it to your wallet too), still a
+ * link, its claims not closed. What is bought is the link's own items in their order (batchItems), each leg for no more
+ * than it costs now and 3%, the fee and its slot as at create, the payment as a gift's.
+ */
+async function topUp(c) {
+  const r = c.request;
+  const pay = typeof r.payWith === "string" ? r.payWith.trim().toLowerCase() : "";
+  if (pay !== "usdc" && pay !== "eth") stop("request.payWith is USDC or ETH");
+  const batchId = int(r.batchId, "request.batchId");
+  const extra = int(r.boxes, "request.boxes");
+  if (extra === 0n) stop("request.boxes is 1 or more");
+  const last = call(c.steps.at(-1), ["giftRouter"], ["topUp"], "the gift router's topUp");
+  const [batch, boxes, legs, maxFeeBps, frontend, frontendBps, p] = last.args;
+  const n = last.n;
+  if (batch !== batchId) stop(`${n} tops up link ${batch}, not ${batchId}`);
+  if (BigInt(boxes) !== extra) stop(`${n} adds ${boxes} boxes, not ${extra}`);
+  const box = PINNED[8453].giftBox;
+  const [fees, head, items] = await Promise.all([
+    feesNow(c),
+    c.pub.readContract({ address: box, abi: giftBatchAbi, functionName: "batchOf", args: [batchId] }),
+    c.pub.readContract({ address: box, abi: giftItemsAbi, functionName: "batchItems", args: [batchId] }),
+  ]);
+  const [creator, , , linkKey, had, left, , claimUntil] = head;
+  if (same(linkKey, zeroAddress)) stop(`gift ${batchId} is not a link: it went straight to its wallets`);
+  if (!same(creator, c.me)) stop(`link ${batchId} is ${creator}'s, not your wallet's`);
+  if (Number(claimUntil) !== 0 && c.now >= Number(claimUntil)) stop(`claims on link ${batchId} have closed: it can't take more boxes`);
+  if (!items.length) stop(`link ${batchId} holds nothing to buy`);
+  const slotTo = slotOf({ maxFeeBps, frontend, frontendBps }, fees, n, null);
+  const { symbols } = await itemFacts(c, items);
+  const { budget } = await payment(c, { last, items, legs, nb: extra, fees, pay, symbols, p });
+  const each = await Promise.all(items.map((it) => c.words(it.token, it.amount)));
+  c.review.push(`${n} may spend up to ${formatUnits(budget, 6)} USDC${pay === "eth" ? " (paid in ETH)" : ""} on ${extra} more box${extra === 1n ? "" : "es"}: check it fits what your human expects`);
+  const fee = `${fees.fee} bps to the gift box${slotTo ? ` and ${fees.slot} bps app fee to the fee wallet` : ""} on top`;
+  c.lines.push(`${n}: top up your gift link ${batchId} from ${had} to ${BigInt(had) + extra} boxes (${left} unclaimed now), each holding ${each.join(" + ")}, ${fee}`);
 }
 
 /** A basket's code from the request: the code, or its link. */
@@ -1560,6 +1814,14 @@ async function basket(c) {
   if (!same(creator, named) || !same(linkKey, zeroAddress) || messageHash !== tag) stop(`gift ${id} on the chain is not ${named}'s with basket ${code}'s tag`);
   const tokensOf = (xs) => xs.map((x) => x.token.toLowerCase()).sort().join();
   if (tokensOf(made) !== tokensOf(items)) stop(`${n} holds other tokens than gift ${id}, the maker's own box of basket ${code}`);
+  // the amounts too, against the maker's own box (29 Nov 2026: only the token set was held, so a $5 basket could be sold
+  // as a box of any size): a box is bought at the basket's box price, as the maker's was, so it holds more of a token only
+  // as far as that token's price fell since - BASKET_ITEM_MAX_X times at most
+  for (const it of items) {
+    const m = made.find((x) => same(x.token, it.token));
+    if (it.amount > m.amount * BASKET_ITEM_MAX_X) stop(`${n} puts ${await c.words(it.token, it.amount)} in each box, over ${BASKET_ITEM_MAX_X} times the ${await c.words(it.token, m.amount)} of the maker's own box (gift ${id}): not this basket's price`);
+  }
+  c.lines.push(`${n}: each box holds no more than ${BASKET_ITEM_MAX_X} times what the maker's own box (gift ${id}) holds of each token`);
   const maker = same(named, c.me) ? null : named;
   const slotTo = slotOf(opt, fees, n, maker);
   c.review.push(`the API names ${named} as basket ${code}'s maker (they made gift ${id} with its tag and tokens): check the basket's page shows the same maker${slotTo === "maker" ? `; the app fee goes to them` : ""}`);
@@ -1570,25 +1832,46 @@ async function basket(c) {
   // held to the basket's price the API names: its box price × boxes, 2.5% on top, 3% room (the page's own limit)
   const boxUsd = units(sb.boxUsd, 6, "summary.basket.boxUsd");
   if (boxUsd === 0n) stop("summary.basket.boxUsd is 0");
+  // and to your own most a box, when you give it (29 Nov 2026): the box price is otherwise the API's word
+  const maxAsked = c.maxBoxUsd ?? r.maxBoxUsd;
+  if (maxAsked !== undefined) {
+    const maxBox = units(typeof maxAsked === "number" ? String(maxAsked) : maxAsked, 6, "maxBoxUsd");
+    if (boxUsd > maxBox) stop(`${n} buys basket ${code} at ${formatUnits(boxUsd, 6)} USDC a box, over the ${formatUnits(maxBox, 6)} you allow`);
+    const most = (maxBox * qty * (10_000n + TOTAL_FEE_BPS) * 103n) / 1_000_000n;
+    c.maxBox = { maxBox, most };
+  }
   const cap = (boxUsd * qty * (10_000n + TOTAL_FEE_BPS) * 103n) / 1_000_000n;
   const ethUsd = ethItem && eth8 ? (ethItem * eth8) / 10n ** 20n : 0n;
   if (budget + ethUsd > cap) stop(`${n} may spend ${formatUnits(budget + ethUsd, 6)} USDC's worth, over 3% above ${qty} × ${formatUnits(boxUsd, 6)} and the fee`);
+  if (c.maxBox) c.lines.push(`${n}: ${formatUnits(boxUsd, 6)} USDC a box is within the ${formatUnits(c.maxBox.maxBox, 6)} you allow, so it spends at most ${formatUnits(c.maxBox.most, 6)} USDC's worth`);
+  else c.unchecked.push(`a basket's box price: give maxBoxUsd (--max-box-usd) to hold it to your human's most; ${SITE}/basket/${code} shows the price`);
   c.review.push(`${n} buys basket ${code}${sb.name ? ` ("${clean(sb.name, 24)}")` : ""} at ${formatUnits(boxUsd, 6)} USDC a box, each holding ${each.join(" + ")}: the API's word for the basket - check it at ${SITE}/basket/${code}`);
-  c.unchecked.push("a basket's mix, box price and design: they come from the API; the basket's page shows the same");
+  c.unchecked.push("a basket's mix and design: they come from the API; the basket's page shows the same");
   const to = slotTo === "maker" ? "its maker" : slotTo ?? "nobody";
   c.lines.push(`${n}: buy ${qty} box${qty === 1n ? "" : "es"} of basket ${code} to your wallet, each holding ${each.join(" + ")}, ${fees.fee} bps to the gift box and ${fees.slot} bps app fee to ${to} on top`);
 }
 
-/** viem public clients for both chains: BASE_RPC_URL and ROBINHOOD_RPC_URL, else each chain's public RPC. */
+/** The two chains as a public client needs them, written here so loading verify.mjs never loads viem/chains (~0.1 s). */
+const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
+const ETHER = { name: "Ether", symbol: "ETH", decimals: 18 };
+const BASE_CHAIN = { id: 8453, name: "Base", nativeCurrency: ETHER, blockTime: 200, rpcUrls: { default: { http: ["https://mainnet.base.org"] } }, contracts: { multicall3: { address: MULTICALL3, blockCreated: 5022 } } };
+const ROBINHOOD_CHAIN = { id: 4663, name: "Robinhood Chain", nativeCurrency: ETHER, blockTime: 100, rpcUrls: { default: { http: ["https://rpc.mainnet.chain.robinhood.com"] } }, contracts: { multicall3: { address: MULTICALL3 } } };
+// Ethereum, only to resolve .eth names: ENS's universal resolver as viem's own mainnet names it
+const ETHEREUM = { id: 1, name: "Ethereum", nativeCurrency: ETHER, rpcUrls: { default: { http: [] } }, contracts: { multicall3: { address: MULTICALL3 }, ensUniversalResolver: { address: "0xeeeeeeee14d718c2b47d9923deab1335e144eeee" } } };
+
+/** viem public clients for both chains: BASE_RPC_URL and ROBINHOOD_RPC_URL, else each chain's public RPC; Ethereum's
+ *  only with MAINNET_RPC_URL (a .eth name is then resolved here, else left to your own look). */
 export function defaultClients() {
   return {
-    8453: createPublicClient({ chain: base, transport: http(process.env.BASE_RPC_URL) }),
-    4663: createPublicClient({ chain: robinhood, transport: http(process.env.ROBINHOOD_RPC_URL) }),
+    8453: createPublicClient({ chain: BASE_CHAIN, transport: http(process.env.BASE_RPC_URL) }),
+    4663: createPublicClient({ chain: ROBINHOOD_CHAIN, transport: http(process.env.ROBINHOOD_RPC_URL) }),
+    ...(process.env.MAINNET_RPC_URL ? { 1: createPublicClient({ chain: ETHEREUM, transport: http(process.env.MAINNET_RPC_URL) }) } : {}),
   };
 }
 
 // ── the command line ─────────────────────────────────────────────────────────────────────────────────────────────
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+// in a function, not top-level await (29 Nov 2026): Node 22 loads an ES module with require() only when it has none
+async function main() {
   const args = process.argv.slice(2);
   const flag = (name) => {
     const i = args.indexOf(`--${name}`);
@@ -1596,7 +1879,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   };
   const file = args[0];
   if (!file || file.startsWith("--") || !flag("wallet") || !flag("request")) {
-    console.error("usage: node verify.mjs <plan.json | -> --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0x…] [--manager-pays] [--offline]");
+    console.error("usage: node verify.mjs <plan.json | -> --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0x…] [--manager-pays] [--max-box-usd 25] [--offline]");
     process.exit(2);
   }
   let plan;
@@ -1609,7 +1892,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.exit(2);
   }
   const r = await verifyPlan(plan, {
-    wallet: flag("wallet"), request, action: flag("action"), linkKeyAddress: flag("link-key"), managerPays: args.includes("--manager-pays"),
+    wallet: flag("wallet"), request, action: flag("action"), linkKeyAddress: flag("link-key"), managerPays: args.includes("--manager-pays"), maxBoxUsd: flag("max-box-usd"),
     clients: args.includes("--offline") ? undefined : defaultClients(),
   });
   r.lines.forEach((l) => console.log(l));
@@ -1621,3 +1904,4 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   }
   console.log(`ok: ${plan.steps.length} step(s) on ${CHAIN_NAME[plan.steps[0].chainId]} are the ${plan.action} asked`);
 }
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

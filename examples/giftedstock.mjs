@@ -21,10 +21,11 @@
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs campaign '{"action":"claim","code":"a1b2c","chain":"base","campaignId":"7"}'
  *
  * Actions: buy, open, send, settle, swap, gift, basket, gift/open, gift/take-back, claim; 1.5.0: login, logout, partner,
- * campaign, upload, call, join, basket/create. After a buy, a gift, a basket or a claim it prints the ids of the boxes made. `wallet` is filled in from the
+ * campaign, upload, call, join, basket/create; 1.5.2: gift/top-up ('{"batchId":12,"boxes":10,"payWith":"USDC"}'). After a buy, a gift, a basket or a claim it prints the ids of the boxes made. `wallet` is filled in from the
  * key, and `skill` with this repo's version (SKILL.md rule 12). Add --yes to send without asking (only where your human
  * said so). Add --manager-pays to launch or raise for a partner your wallet only manages, paying from it (only where your
- * human said yes: its owner can cancel and take those boxes back). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs.
+ * human said yes: its owner can cancel and take those boxes back). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs;
+ * GIFTEDSTOCK_API another site to ask (an origin such as http://localhost:3000, for testing: the checks stay the same).
  *
  * The key never leaves this process: requests carry addresses and signatures only. A gift link's key is made here,
  * saved to a file only you can read before anything is sent, and only its address goes to the API.
@@ -40,8 +41,24 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { base, robinhood } from "viem/chains";
 import { PINNED, VERSION, verifyPlan } from "../verify.mjs";
 
-const API = "https://www.giftedstock.com/api/agent/v1";
-const SITE = "https://www.giftedstock.com";
+// another site to ask, for testing (GIFTEDSTOCK_API=http://localhost:3000): an origin only; verify.mjs pins the same contracts
+const SITE = (() => {
+  const v = process.env.GIFTEDSTOCK_API?.trim();
+  if (!v) return "https://www.giftedstock.com";
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    u = null;
+  }
+  if (!u || !/^https?:$/.test(u.protocol) || u.pathname !== "/" || u.search || u.hash) {
+    console.error("GIFTEDSTOCK_API must be an origin, like http://localhost:3000");
+    process.exit(1);
+  }
+  console.error(`asking ${u.origin}, not www.giftedstock.com (GIFTEDSTOCK_API)`);
+  return u.origin;
+})();
+const API = `${SITE}/api/agent/v1`;
 const BANKR = "https://api.bankr.bot";
 
 const GIFT_BOX = PINNED[8453].giftBox;
@@ -71,6 +88,8 @@ const ACTIONS = {
   "basket/create": { path: "tx/basket/create", plan: "basket_create" },
   "gift/open": { path: "tx/gift/open", plan: "gift_open", gains: true },
   "gift/take-back": { path: "tx/gift/take-back", plan: "gift_take_back", gains: true },
+  // 1.5.2: more boxes on your own gift link, bought as at create
+  "gift/top-up": { path: "tx/gift/top-up", plan: "gift_top_up" },
   claim: { path: "tx/gift/claim", plan: "gift_claim", gains: true },
   // 1.5.0: partners and campaigns. The plan is the body's own `action` (verify.mjs reads it from the request)
   partner: { path: "tx/partner", plan: null },
@@ -109,7 +128,7 @@ const bankr = flags.includes("--bankr");
 // 1.5.1: your human said yes to paying for a launch or a raise of a partner your wallet only manages (verify.mjs)
 const managerPays = flags.includes("--manager-pays");
 if (!(action in ACTIONS) || (!NO_INPUT.has(action) && (!input || input.startsWith("--")))) {
-  fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|partner|campaign|call|upload> '<json body>' [--yes] [--bankr] [--manager-pays], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr], or node examples/giftedstock.mjs login|logout [--bankr]");
+  fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|gift/top-up|partner|campaign|call|upload> '<json body>' [--yes] [--bankr] [--manager-pays], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr], or node examples/giftedstock.mjs login|logout [--bankr]");
 }
 
 /** Bankr's Wallet API with the key from BANKR_API_KEY: the key goes in its header to api.bankr.bot, nowhere else. */
@@ -493,13 +512,13 @@ if (action === "login") {
   const receipts = await run(body);
   const hash = receipts.at(-1).transactionHash;
   if (action === "campaign" && body.action === "claim") {
-    // each claim transaction told to the site (the vault's index counts them within a minute anyway)
+    // each claim transaction told to the site (Gifted Stock counts them within a minute anyway)
     for (const r of receipts) await partnerApi("POST", `/api/campaign/${body.code}/vault-claim`, { hash: r.transactionHash });
     const ids = receipts.flatMap((r) => (vaultEvent(r, "Claimed")?.ids ?? []).map(String));
     console.log(`claimed (${receipts.map((r) => r.transactionHash).join(", ")}): ${ids.length ? `box${ids.length === 1 ? "" : "es"} #${ids.join(", #")}` : "the boxes"} in your wallet, sealed`);
   } else if (action === "campaign") {
     const counted = { launch: "launched", raise: "raised", cancel: "cancelled" }[body.action];
-    // the site counts it now (the vault's index does within a minute anyway); never sent twice, only counted again
+    // the site counts it now (Gifted Stock does within a minute anyway); never sent twice, only counted again
     console.log(`sent ${hash}: counting it on the site (if this stops, POST the same hash again later; never send it twice)`);
     await partnerApi("POST", `/api/partner/${body.slug}/campaigns/${body.code}/vault`, { action: counted, hash });
     const launched = body.action === "launch" ? vaultEvent(receipts.at(-1), "CampaignLaunched") : null;
@@ -552,12 +571,12 @@ if (action === "login") {
   }
   const receipts = await run(body, ctx);
   if (action === "basket") {
-    // a basket buy filed now under its basket (the gift index does within minutes anyway)
+    // a basket buy filed now under its basket (Gifted Stock does within minutes anyway)
     const tx = receipts.at(-1).transactionHash;
     await fetch(`${SITE}/api/basket/record`, { method: "POST", headers: { "content-type": "application/json", ...authHeader() }, body: JSON.stringify({ tx }) }).catch(() => null);
   }
   if (action === "basket/create") {
-    // the site files the first box now (the gift index does within minutes anyway): the basket goes live with it
+    // the site files the first box now (Gifted Stock does within minutes anyway): the basket goes live with it
     const tx = receipts.at(-1).transactionHash;
     const res = await fetch(`${SITE}/api/basket/record`, { method: "POST", headers: { "content-type": "application/json", ...authHeader() }, body: JSON.stringify({ tx }) });
     const out = await res.json().catch(() => null);

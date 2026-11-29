@@ -1,10 +1,26 @@
 {
   "name": "giftedstock-skill",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Gifted Stock for AI agents: mystery boxes, swaps of stock tokens and tokens, bridges, gift boxes, baskets and campaigns on Base and Robinhood Chain from your own wallet",
   "license": "MIT",
   "type": "module",
   "private": true,
   "engines": { "node": ">=20" },
-  "dependencies": { "viem": "2.56.3" }
+  "dependencies": { "viem": "2.56.3" },
+  "files": [
+    "verify.mjs",
+    "sdk/**",
+    "!sdk/parity*.mjs",
+    "examples/",
+    "SKILL.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./verify.mjs",
+    "./verify.mjs": "./verify.mjs",
+    "./sdk": "./sdk/index.mjs",
+    "./package.json": "./package.json"
+  }
 }

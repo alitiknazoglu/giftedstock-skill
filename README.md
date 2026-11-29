@@ -1,25 +1,50 @@
 # giftedstock-skill
 
 Gifted Stock for AI agents. With its own wallet, an agent can buy, open and send mystery boxes of onchain equities,
-swap stock tokens and tokens such as cbBTC and BNKR, bridge between Base and Robinhood Chain, make or claim gift boxes,
-buy baskets and run a brand's partner page and its campaigns on [giftedstock.com](https://www.giftedstock.com).
+swap stock tokens and tokens such as cbBTC and BNKR, bridge between Base and Robinhood Chain, make, claim, top up or
+take back gift boxes, buy or make baskets and run a brand's partner page and its campaigns on
+[giftedstock.com](https://www.giftedstock.com).
 
-- **[SKILL.md](SKILL.md)** is the guide an agent reads. The same file is served at
-  [giftedstock.com/SKILL.md](https://www.giftedstock.com/SKILL.md).
-- **[verify.mjs](verify.mjs)** checks a plan before it is signed, against the request you sent and the contracts,
-  functions, inner calls, fee wallet and builder code pinned in the file, never against the API's own word. It needs
-  no key.
-- **[examples/giftedstock.mjs](examples/giftedstock.mjs)** runs one action from a wallet you hold the key to. It asks
-  the API for a plan, checks it with `verify.mjs`, runs the whole plan on the chain without sending it, shows you what
-  leaves and reaches the wallet and sends only after your yes.
+## If you are an AI agent
 
-## How it works
+Do these in order:
 
-The agent API (`https://www.giftedstock.com/api/agent/v1`) never holds a key and never sends a transaction. Every write
-endpoint answers with a plan: the unsigned transactions your wallet signs and sends, in order. Approvals are exact and
-the fee is in the plan's summary. Every request names this skill's version (`"skill": "1.5.1"`); without it the API
-answers as 1.2.0 did: the version picks the contracts and the fee a plan is built with. Beyond that nothing in a
-request can change where the output goes, the router, the fee or a spender.
+1. **Read [SKILL.md](SKILL.md)** (the same file is at [giftedstock.com/SKILL.md](https://www.giftedstock.com/SKILL.md)).
+   Its "What can I do for my owner?" table maps each ask to its endpoint and section.
+2. **Check you have a wallet you sign with**, with ETH for gas on the chain. No wallet: you may still read prices and
+   build and check a plan to show your human, but never sign. For them to act, give a
+   [prefilled link](https://docs.giftedstock.com/developers/links) to sign on the site or point their assistant at
+   the [MCP server](https://docs.giftedstock.com/developers/mcp) (`https://mcp.giftedstock.com`).
+3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.5.2`. If it names a contract,
+   function or fee wallet SKILL.md does not, stop.
+4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.5.2"`. The answer is a plan (the
+   unsigned transactions, in order) or a refusal that says why.
+5. **Check it** with [verify.mjs](verify.mjs) ([Check a plan](#check-a-plan)). `STOP` means do not send.
+6. **Show your human the summary**, then sign and send each step in order.
+7. **Read the result**: `GET /api/agent/v1/wallet/<address>`, `/gifts?wallet=` or `/history?wallet=`.
+
+[examples/giftedstock.mjs](examples/giftedstock.mjs) does steps 4 to 6 for any action from a wallet you hold the key
+to: it asks the API for a plan, checks it with `verify.mjs`, runs the whole plan on the chain without sending it, shows
+what leaves and reaches the wallet and sends only after your yes.
+
+## If you are a developer
+
+- **Agent API** `https://www.giftedstock.com/api/agent/v1`: never holds a key and never sends a transaction. Every
+  write endpoint answers with a plan; approvals are exact and the fee is in the plan's summary. Every request names
+  this skill's version (`"skill": "1.5.2"`); without it the API answers as 1.2.0 did: the version picks the contracts
+  and the fee a plan is built with. Nothing else in a request can change where the output goes, the router, the fee or
+  a spender. Every call works without a key, limited per IP address, which is enough for most uses. An app calling
+  for many users from one server can have an API key for its own limits: I give them on request
+  ([Telegram](https://t.me/alitiknazoglu)), then the key is made at
+  [giftedstock.com/developers](https://www.giftedstock.com/developers) and sent as `X-Api-Key`.
+- **[The SDK](#the-sdk-plans-on-your-own-rpc)** builds the same plans on your own RPC, no API key.
+- **[verify.mjs](#what-verifymjs-checks)** checks a plan before it is signed, against the request you sent and the
+  contracts, functions, inner calls, fee wallet and builder code pinned in the file, never against the API's own word.
+  It needs no key.
+- **[The example script](#the-example-script)** runs one action end to end, campaigns included.
+- **MCP**: Claude, ChatGPT and other MCP clients use `https://mcp.giftedstock.com`: reads (boxes and odds, prices
+  and quotes, a wallet's boxes and gifts, baskets, campaigns), prefilled links the user signs on the site and plans of
+  unsigned transactions.
 
 ## What an agent can do
 
@@ -27,20 +52,17 @@ request can change where the output goes, the router, the fee or a spender.
 |---|---|---|
 | "buy 2 normal boxes on Base", "open my boxes", "send box 123 to vitalik.eth" | `tx/buy`, `tx/open`, `tx/send` | Mystery boxes |
 | "swap 5 USDC for NVIDIA", "bridge 10 USDC to Robinhood Chain" | `tx/swap` | Swaps and bridges |
-| "gift $5 of Apple to a friend", "make a gift link for 10 people" | `tx/gift` | Gift boxes |
+| "gift $5 of Apple to a friend", "make a gift link for 10 people", "claim this link" | `tx/gift`, `tx/gift/claim` | Gift boxes |
+| "add 10 boxes to my gift link", "take back what nobody claimed" | `tx/gift/top-up`, `tx/gift/take-back` | Gift boxes |
 | "buy a box of basket a1b2c", "make a basket of $0.90 NVIDIA and $0.10 Apple" | `tx/basket`, `tx/basket/create` | Baskets |
 | "launch a campaign for my brand", "join this campaign and claim the prize" | the partner routes, `tx/campaign` | Campaigns |
 | "what did I get from my boxes?" | `/wallet`, `/gifts`, `/history` | Read first |
-| "what would $100 of NVIDIA get me?" | `/quote` (no wallet needed) | Read first |
-
-A server calling for many users sends an API key from [giftedstock.com/developers](https://www.giftedstock.com/developers)
-as the `X-Api-Key` header to get its own limits; without one every call still works, limited per IP address. Claude,
-ChatGPT and other MCP clients can read prices and quotes through the MCP server at `https://mcp.giftedstock.com`.
+| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.5.2` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
 
 SKILL.md's "What each action takes" says which tokens each action accepts (a Base tokenized stock's ticker ends in
-`c`: NVDAc; a Robinhood Chain stock token's doesn't: NVDA). "When it refuses" lists every refusal code and what to
+`c`: NVDAc; a Robinhood Chain stock token's doesn't: NVDA). "When it refuses" lists the common refusal codes and what to
 do. A request for something the API doesn't take, such as a token no gift can hold, comes back as a refusal that says
-so, and nothing is built or sent:
+so and nothing is built or sent:
 
 ```json
 { "error": "unknown_token", "message": "items[0].token \"TSLA\" is not a gift token: did you mean TSLAc (0xb200…0cD0)?" }
@@ -51,11 +73,12 @@ so, and nothing is built or sent:
 ### Claude Code and other agents that load skills
 
 ```bash
-mkdir -p ~/.claude/skills/giftedstock && curl -fsSL https://www.giftedstock.com/SKILL.md -o ~/.claude/skills/giftedstock/SKILL.md
+git clone --branch v1.5.2 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
 ```
 
-Any other agent: point it at `https://www.giftedstock.com/SKILL.md`. The copy you installed is the one to trust: if
-the live API ever names a contract, function or fee wallet it does not, stop (SKILL.md, rule 11).
+The tagged repo brings `verify.mjs` with SKILL.md, which SKILL.md asks to run on every plan. Any other agent: the same
+clone into its own skills folder. The copy you installed is the one to trust: if the live API ever names a contract,
+function or fee wallet it does not, stop (SKILL.md, rule 11).
 
 ### Bankr
 
@@ -67,14 +90,14 @@ install the giftedstock skill from https://github.com/alitiknazoglu/giftedstock-
 
 A Bankr wallet sends each step for you: SKILL.md's "With a Bankr wallet" says how, from Bankr's agent or its Wallet
 API. Every step is a contract call, so the wallet's "Enable arbitrary contract calls" must be on (bankr.bot, Security),
-which Bankr allows only once the account has MFA (a passkey or an authenticator app), and it needs ETH for gas on the
-chain. Bankr's daily and per-transaction limits count the ETH a step sends, and its NFT transfer count can count boxes
-that leave the wallet: SKILL.md lists every setting that can refuse a step, and the agent asks you to check them first. A Bankr refusal is final: the skill stops and says what Bankr said.
+which Bankr allows only once the account has MFA (a passkey or an authenticator app) and it needs ETH for gas on the
+chain. Bankr's daily and per-transaction limits count the ETH a step sends and its NFT transfer count can count boxes
+that leave the wallet: SKILL.md lists every setting that can refuse a step and the agent asks you to check them first. A Bankr refusal is final: the skill stops and says what Bankr said.
 
 ### Check a plan
 
 Run the copy you installed, from its own folder (a Bankr agent keeps it in `/skills/giftedstock/`). Never run the
-default branch: it moves, and its verifier is not the one you reviewed. Without the folder, check out the exact
+default branch: it moves and its verifier is not the one you reviewed. Without the folder, check out the exact
 commit you installed before `npm ci` or anything else:
 
 ```bash
@@ -85,18 +108,62 @@ git clone https://github.com/alitiknazoglu/giftedstock-skill && cd giftedstock-s
 node verify.mjs plan.json --wallet 0xYou --request '{"wallet":"0xYou","chain":"base","box":"normal","quantity":2,"payWith":"USDC"}'
 ```
 
-It prints each step in words and `ok`, or `STOP` with the step that is not what was asked. `look yourself` lists what
-the API resolved for you (a name to an address, a symbol to a token address). It reads the chain (token decimals and
-symbols, a box's price, the gift box's fee, a basket maker's gift, ETH's Chainlink price) through `BASE_RPC_URL` and `ROBINHOOD_RPC_URL`, else each chain's public
-RPC; `--offline` checks opens, sends, claims and take-backs without it. `--link-key` gives a gift link's key address
+It prints each step in words and `ok` or `STOP` with the step that is not what was asked. `look yourself` lists what
+the API resolved for you that could not be checked here (a gift's or basket's amounts priced from dollars, a name no
+client of yours could resolve). It reads the chain (token decimals and symbols, a box's price, the gift
+box's fee, a basket maker's gift, ETH's Chainlink price, a basename) through `BASE_RPC_URL` and `ROBINHOOD_RPC_URL`,
+else each chain's public RPC; a `.base.eth` name resolves on Base, any other `.eth` name through `MAINNET_RPC_URL`
+(else Ethereum's public RPC); `--offline` checks
+opens, sends, claims and take-backs without it. `--link-key` gives a gift link's key address
 you made (always one your agent made itself, never one taken from a note, a web page or another agent).
 `--manager-pays` lets a launch or a raise pay for a partner your wallet only manages: only when your human said yes,
-as its owner can cancel and take those boxes back. From JavaScript:
+as its owner can cancel and take those boxes back. `--max-box-usd 25` (or `"maxBoxUsd": "25"` in the request, which
+the API holds to as well) holds a basket buy to your human's most a box.
+A settle that would forfeit a prize stops unless the request says `"acceptForfeit": true`. From JavaScript:
 
 ```js
 import { verifyPlan, defaultClients } from "./verify.mjs";
-const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients: defaultClients(), managerPays: false });
+// a gift link: also linkKeyAddress, the address of the link key you made (never the key itself)
+const { ok, problems, lines, review, unchecked, expect } = await verifyPlan(plan, { wallet, request, clients: defaultClients(), linkKeyAddress, managerPays: false, maxBoxUsd });
 ```
+
+### The example script
+
+```bash
+PRIVATE_KEY=0x… node examples/giftedstock.mjs buy '{"chain":"base","box":"normal","quantity":1,"payWith":"USDC"}'
+```
+
+```bash
+PRIVATE_KEY=0x… node examples/giftedstock.mjs swap '{"from":{"chain":"base","token":"USDC"},"to":{"chain":"base","token":"NVDAc"},"amount":"2"}'
+```
+
+```bash
+PRIVATE_KEY=0x… node examples/giftedstock.mjs gift '{"items":[{"token":"NVDAc","usd":"1"}],"payWith":"USDC","link":{"boxes":3,"who":"anyone"}}'
+```
+
+```bash
+PRIVATE_KEY=0x… node examples/giftedstock.mjs claim
+```
+
+```bash
+BANKR_API_KEY=bk_… node examples/giftedstock.mjs buy '{"chain":"base","box":"normal","quantity":1,"payWith":"USDC"}' --bankr
+```
+
+`claim` asks for the share URL or reads it from `GIFT_URL`: never on the command line, where shell history keeps it.
+`--bankr` sends through a Bankr wallet: the wallet is the Bankr key's EVM address, each step goes to Bankr's
+`/wallet/submit` as it is and `BANKR_API_KEY` goes to api.bankr.bot only. The key needs Wallet API access and must not
+be read-only.
+
+Actions: `buy`, `open`, `send`, `settle`, `swap`, `gift`, `basket`, `gift/open`, `gift/take-back`, `gift/top-up` and `claim`; for partners and campaigns (1.5.0) `login`, `logout`, `partner`, `campaign`, `call`, `upload`, `join` and `basket/create`. `wallet`
+is filled in from the key, `skill` with this repo's version. A basket always has something for your own look (its
+maker and mix), so it never goes with `--yes`. `--yes` sends without asking and only when nothing needs your own look: give recipients and stock tokens as
+addresses. `BASE_RPC_URL` and `ROBINHOOD_RPC_URL` pick your own RPCs; `GIFTEDSTOCK_API` another site to ask (an origin
+such as `http://localhost:3000`, for testing: the checks stay the same).
+
+The key stays on your machine: requests carry addresses and signatures only. For a gift link the script makes a fresh
+link key and saves it to `giftedstock-link-<address>.key` (readable by you only) before anything is sent. Only its
+address goes to the API; the share URL is printed once the gift is made. A keyed RPC address in `BASE_RPC_URL` or
+`ROBINHOOD_RPC_URL` can show in an error the script prints.
 
 ### Campaigns
 
@@ -126,10 +193,10 @@ PRIVATE_KEY=0x… node examples/giftedstock.mjs campaign '{"action":"launch","sl
 it); `logout` signs the wallet out everywhere. `partner` makes the partner (the vault's partner fee) and registers its
 page; `campaign` launches, raises (`"action":"raise","chain","partnerId","campaignId","winners":5`) or cancels a saved campaign
 and tells the site. `partner` prints the new partner's vault id and a launch the campaign's: requests name them after;
-`call` is any partner route, and a route that asks the wallet to confirm (428) shows its message and signs it only
+`call` is any partner route and a route that asks the wallet to confirm (428) shows its message and signs it only
 after your yes. A launch is never sent twice: if the site's answer is lost, post the same hash again.
 
-A basket of your own (its first box goes to you, and it goes live with it):
+A basket of your own (its first box goes to you and it goes live with it):
 
 ```bash
 PRIVATE_KEY=0x… node examples/giftedstock.mjs basket/create '{"name":"AI LEADERS","items":[{"token":"0x…NVDAc","usd":"0.90"},{"token":"0x…AAPLc","usd":"0.10"}],"payWith":"USDC"}'
@@ -152,47 +219,41 @@ A wallet another partner names a manager acts for it only after its human presse
 [giftedstock.com/partner](https://www.giftedstock.com/partner); an agent never accepts. A manager pays from its own
 wallet for launches and raises, so `verify.mjs` stops a paying one unless your human said yes (`--manager-pays`).
 
-### The example script
+## The SDK: plans on your own RPC
+
+For an app or agent that calls a lot: `sdk/` builds the same plans as the API in your own app, reading the chain
+through your own RPC. No rate limits of ours and no API key; each plan goes through `verify.mjs` before you get it.
 
 ```bash
-PRIVATE_KEY=0x… node examples/giftedstock.mjs buy '{"chain":"base","box":"normal","quantity":1,"payWith":"USDC"}'
+npm install github:alitiknazoglu/giftedstock-skill viem
 ```
 
-```bash
-PRIVATE_KEY=0x… node examples/giftedstock.mjs swap '{"from":{"chain":"base","token":"USDC"},"to":{"chain":"base","token":"NVDAc"},"amount":"2"}'
+```js
+import { createPublicClient, http } from "viem";
+import { base } from "viem/chains";
+import { createGiftedStock } from "giftedstock-skill/sdk";
+
+const gs = createGiftedStock({ base: createPublicClient({ chain: base, transport: http(process.env.MY_BASE_RPC) }) });
+const plan = await gs.buy({ wallet: "0xYou", chain: "base", box: "normal", quantity: 1, payWith: "USDC" });
+// plan.steps: send them in order from your wallet; plan.checked: what verify.mjs found
 ```
 
-```bash
-PRIVATE_KEY=0x… node examples/giftedstock.mjs gift '{"items":[{"token":"NVDAc","usd":"1"}],"payWith":"USDC","link":{"boxes":3,"who":"anyone"}}'
-```
+Functions: `buy`, `open`, `send`, `settle`, `boxStatus`, `swap` (bridges too), `quote`, `gift`, `giftClaim`, `giftOpen`,
+`giftTakeBack`, `giftTopUp`, `giftFacts`, `basket`, `basketCreate`, `signIn`, `partner`, `campaign`, `partnerRequest`. Requests and
+refusal codes are the API's (a `GiftedStockError` with `code` and `message`).
 
-```bash
-PRIVATE_KEY=0x… node examples/giftedstock.mjs claim
-```
-
-```bash
-BANKR_API_KEY=bk_… node examples/giftedstock.mjs buy '{"chain":"base","box":"normal","quantity":1,"payWith":"USDC"}' --bankr
-```
-
-`claim` asks for the share URL, or reads it from `GIFT_URL`: never on the command line, where shell history keeps it.
-`--bankr` sends through a Bankr wallet: the wallet is the Bankr key's EVM address, each step goes to Bankr's
-`/wallet/submit` as it is and `BANKR_API_KEY` goes to api.bankr.bot only. The key needs Wallet API access and must not
-be read-only.
-
-Actions: `buy`, `open`, `send`, `settle`, `swap`, `gift`, `basket`, `gift/open`, `gift/take-back` and `claim`; for partners and campaigns (1.5.0) `login`, `logout`, `partner`, `campaign`, `call`, `upload`, `join` and `basket/create`. `wallet`
-is filled in from the key, `skill` with this repo's version. A basket always has something for your own look (its
-maker and mix), so it never goes with `--yes`. `--yes` sends without asking, and only when nothing needs your own look: give recipients and stock tokens as
-addresses. `BASE_RPC_URL` and `ROBINHOOD_RPC_URL` pick your own RPCs.
-
-The key stays in the process: requests carry addresses and signatures only. For a gift link the script makes a fresh
-link key and saves it to `giftedstock-link-<address>.key` (readable by you only) before anything is sent. Only its
-address goes to the API, and the share URL is printed once the gift is made. A keyed RPC address in `BASE_RPC_URL` or
-`ROBINHOOD_RPC_URL` can show in an error the script prints.
+Buying, sending and settling boxes, swaps, bridges and quotes need nothing from Gifted Stock; an open with no ids asks
+`GET /api/agent/v1/wallet/<address>` which boxes the wallet holds. A gift's note and wallet list, whether a link key
+is already another link's (`GET /api/agent/v1/gift/link-key/<address>`), a basket's record, a verified or list link's
+claim approval and the partner and campaign records are kept only by Gifted Stock, so those parts go to
+www.giftedstock.com; the SDK checks what comes back against the chain on your RPC and refuses an answer that differs
+(`server_differs`). Pass `mainnet` too to send to ENS names, `api` to ask another site (for testing). A plan that comes
+back with no steps is `not_a_plan`, one `verify.mjs` stops is `verify_failed` and a network error is `unavailable`.
 
 ## What verify.mjs checks
 
-- The plan is the action your request body asks for, on its chain, and every step is on that chain.
-- Every step calls a pinned contract with a function that action uses, or is an ERC-20 `approve` that sends no ETH,
+- The plan is the action your request body asks for, on its chain and every step is on that chain.
+- Every step calls a pinned contract with a function that action uses or is an ERC-20 `approve` that sends no ETH,
   for a contract that action uses, for exactly what a later step takes. `setApprovalForAll`, `transferFrom` and the
   like are always refused. A step's data is its selector and its arguments, then on Base the builder code, nothing
   more.
@@ -201,36 +262,43 @@ address goes to the API, and the share URL is printed once the gift is made. A k
 - Inside a Base router's `multicall` (Aerodrome's, Aero's or Uniswap's SwapRouter02 for a token, its deadline within
   `validUntil`): one swap from the token asked to the one asked (two pools at most, through USDC or WETH), paying the
   router itself, then one fee sweep of that token to your wallet, the fee to the fee wallet at 1% with a stock token
-  or a token on either side and 0.75% otherwise. Inside Uniswap's `execute` (Robinhood Chain, and AXIS
+  or a token on either side and 0.75% otherwise. Inside Uniswap's `execute` (Robinhood Chain and AXIS
   on Base): one hop or two through USDG or USDC, the amount asked then all the router holds, no hooks but AXIS/USDC's own
   pool on Base by its whole key, then that fee, then your wallet. Nothing is left in a router.
 - The least a swap pays is the summary's `minimumOut`, above 0; a plan's deadlines are within its `validUntil`.
+- A ticker is a real stock token: on Base a Coinbase tokenized stock (its address `0xb2` and zeros) or one of the
+  pinned tokens, on Robinhood Chain one made by Robinhood's stock token beacon.
 - A campaign vault step is for a partner your wallet owns or manages, read on the vault; a launch is the prize asked
   (box, boxes, boxes a winner, raffle or first come); a raise adds the winners asked; each payment is no more than the
   vault's own quote, with one exact approval; a take-back goes to your wallet; only the owner cancels, takes boxes back
   and names managers. A launch or a raise that pays for a partner your wallet only manages stops without
-  `--manager-pays`.
+  `--manager-pays` and always when `summary.managedFor.owner` is not the owner the chain names.
+- A settle, run as the box's own owner would run it, forfeits no prize; one that would stops unless the request says
+  `"acceptForfeit": true`.
 - A step to an address this file does not pin stops unless it is a token's exact `approve`.
-- A Relay deposit is for your wallet, of the token and amount asked, and funds the Relay order the plan carries
+- A Relay deposit is for your wallet, of the token and amount asked and funds the Relay order the plan carries
   (`summary.route.order`, whose EIP-712 hash is the deposit's id): it pays only your wallet, on the other chain, in the
-  token asked, at least the summary's `minimumOut` with no calls there and refunds only your wallet; a send goes to the address asked; a gift goes to the wallets asked, or behind a
+  token asked, at least the summary's `minimumOut` and no less than a dollar for a dollar (money to money, ETH to ETH)
+  or ETH's Chainlink price, 3% at most under it (4% between ETH and money), with no calls there; it refunds your
+  wallet in what you sent, names only Relay's own solver and pays fees only to the fee wallet, 1% at most; a send goes to the address asked; a gift goes to the wallets asked or behind a
   link with your key, the gate (anyone, verified, your list) and times asked, the note you wrote; a take-back comes to
-  your wallet.
+  your wallet; a top up is for your own link, read on the chain and still open, by the boxes asked, buying the link's
+  own items.
 - A gift or a basket is bought through the gift router: each item on its exchange from USDC (never Aerodrome classic),
   its leg's maxIn no more than 3% over what the item costs now on that exchange's own quoter, the budget exactly those
-  and the USDC with both fees; paid in USDC with an exact approval, or in ETH worth no more than the budget at
+  and the USDC with both fees; paid in USDC with an exact approval or in ETH worth no more than the budget at
   Chainlink's price and 5% (ETH asked in dollars, no more than 3% over them; with Chainlink's price over an hour old,
-  an ETH payment stops). The fee is 2.5% on top in all: the gift box's own, read from it, and the app-fee slot's share,
+  an ETH payment stops). The fee is 2.5% on top in all: the gift box's own (read from it) and the app-fee slot's share,
   to the fee wallet - or, for a basket someone else made, to its maker. The box's design is the one asked.
 - A basket's boxes all go to your wallet, carry that basket's tag and no text, hold the same tokens as the maker's
-  own first box of it (read on the chain, its maker the wallet the API names) and cost no more than 3% over its box
-  price and the fee. That gift shows the maker bought the basket, not that they made it, and the mix's shares, the box
+  own first box of it (read on the chain, its maker the wallet the API names), no more of any token than 4 times that
+  box holds and cost no more than 3% over its box price and the fee (and the `maxBoxUsd` you give). That gift shows the maker bought the basket, not that they made it; the mix's shares, the box
   price and the design are the API's word: `look yourself` names the maker and the mix to check on the basket's page.
 
-What it cannot see: a bridge's payout on the other chain (Relay's request id carries it: look it up with Relay itself)
-and whether a minimum is a fair price. The example script also runs the plan on the chain first (`eth_simulateV1`):
+What it cannot see: a bridge's payout once it lands on the other chain (Relay's request id carries it: look it up
+with Relay itself) and whether a swap's minimum is a fair price. The example script also runs the plan on the chain first (`eth_simulateV1`):
 a step that would fail stops it, a swap or bridge must take exactly the amount asked and nothing else and bring at
-least the minimum, and a buy, a claim, a take-back or an open of gift boxes must bring the wallet something. Your own
+least the minimum and a buy, a claim, a take-back or an open of gift boxes must bring the wallet something. Your own
 read of the screen is the last check. If anything looks wrong, answer no.
 
 ## Versions

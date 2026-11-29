@@ -1,5 +1,71 @@
 # Changelog
 
+## 1.5.2 - 2026-11-29
+
+- **Top up a gift link.** `POST /api/agent/v1/tx/gift/top-up` with `{ wallet, skill, batchId, boxes, payWith }`: more
+  boxes on your own link while its claims are open, each holding what its boxes hold now, bought through the gift router
+  with USDC or ETH and 2.5% on top, as at create. The link, its key, design and note stay. Refused for someone else's
+  link (`not_creator`), a gift sent straight to wallets (`not_a_link`), closed claims (`claims_closed`), a link you took
+  back (`taken_back`) or past 100,000 boxes (`bad_boxes`).
+- **`verify.mjs` checks it** as `gift_top_up`: the router's `topUp` (now pinned beside `buy`) for your own link, read on
+  the chain, the batch and number of boxes asked, each item the link's own bought for no more than 3% over what it costs
+  now, the fee and its slot, the payment as a gift's.
+- **SDK**: `giftTopUp`, on your RPC. Example script: `gift/top-up`. Send `"skill": "1.5.2"`; 1.5.0 and 1.5.1 are
+  answered as before, without the top up.
+- **An order to follow.** SKILL.md opens with "Start here" (read, wallet, live index, plan, verify.mjs, your human's
+  yes, the result) and a "What can I do for my owner?" table from each ask to its endpoint and section. The README
+  opens the same way for agents, then for developers. Install it as the tagged repo, so `verify.mjs` comes with it:
+  `git clone --branch v1.5.2 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock`.
+- **`verify.mjs` holds more to the chain.**
+  - A ticker must be a real stock token: on Base a Coinbase tokenized stock (`0xb2` and zeros) or one of the pinned
+    tokens, on Robinhood Chain one made by Robinhood's stock token beacon. A gift's dollar item is held leg by leg.
+  - A bridge's payout is held to a dollar for a dollar (money to money, ETH to ETH) or ETH's Chainlink price, at most
+    3% under it (4% between ETH and money). Relay's order must refund your wallet in what you sent, name only Relay's
+    own solver and pay fees only to the fee wallet, 1% at most.
+  - Names in a send or a gift resolve on your own clients: `.base.eth` on Base, any other `.eth` on Ethereum through
+    `MAINNET_RPC_URL` (`clients[1]` from JavaScript); a name lands in `look yourself` only when nothing could resolve it.
+  - A basket item may hold at most 4 times what the maker's own box holds of it; `--max-box-usd` (`maxBoxUsd`, also read
+    from the request) caps the box price.
+  - A settle is run as the box's own owner would run it: one that would forfeit a prize stops unless the request says
+    `"acceptForfeit": true`.
+  - A launch or a raise stops when `summary.managedFor.owner` is not the partner's owner on the chain.
+- **The API takes the same fields.** `POST /tx/basket` takes `maxBoxUsd` (a box price over it is `over_max`, 409) and
+  `POST /tx/settle` `acceptForfeit`, so one request serves the API and `verify.mjs`.
+- **SDK.** `boxStatus` answers in the API's shape; a gift with a link key asks `GET /api/agent/v1/gift/link-key/<address>`
+  whether another link already uses that key (`link_key_used`); swap plans with a stock carry the US market note; a
+  network error is `unavailable`; multicall3 is read on any client you pass; `partnerRequest` takes
+  `/api/partner/...` and `/api/campaign/...` paths only (`bad_path`); `basket` takes `maxBoxUsd` (`over_max`); a claim's
+  sign request is rebuilt on your client; `require()` works (an async main); `createGiftedStock` takes `api` (another
+  site, for testing) and the example script `GIFTEDSTOCK_API`. Functions: `buy`, `open`, `send`, `settle`,
+  `boxStatus`, `swap`, `quote`, `gift`, `giftClaim`, `giftOpen`, `giftTakeBack`, `giftTopUp`, `giftFacts`, `basket`,
+  `basketCreate`, `signIn`, `partner`, `campaign`, `partnerRequest`.
+- **Reads.**
+  - `/tokens` on Base names `otherStocks`: every other stock Coinbase lists there or no longer lists, with `status`
+    (issued with no pool to trade here now, listed with none issued yet or no longer listed by Coinbase), `why`,
+    `issuedByCoinbase`, `listedByCoinbase` and, when Coinbase gives them, `referencePriceUsd` with `referenceFrom` and
+    `sharesPerToken`.
+  - Swap plans and quotes with a stock carry a note while the US market is closed.
+  - `/gifts` `pending` is a token an open or a take back could not move then; `?limit=` 1 to 500 a list, with `more`.
+  - `/wallet` balances carry `usd` where a price is at hand.
+  - `/history` mystery box lines carry `contract` and `read` (the box's read, an id from `ids` in place of `<id>`);
+    `retired: true` marks the first normal box on Base, whose ids no read or plan takes.
+  - `GET /api/agent/v1/gift/link-key/<address>`: `{ address, used }`, whether another gift link has that key.
+  - `GET /gift/<batchId>` answers for a link made moments ago.
+- **Clearer refusals.** An open, a send or a settle of a burned box is `burned` (409); `no_box` is 404 on every box
+  route. A top up of a link you took back is `taken_back`. `USDG` asked on Base (or `USDC` on Robinhood Chain) points to
+  a bridge; a ticker traded on the other chain is named there (`COINc` on Base, `COIN` on Robinhood Chain). An unknown
+  skill version (`"2.0.0"`) is `bad_skill`. Partner route refusals carry a `code` beside their words.
+
+## SDK - 2026-11-29
+
+- **`sdk/`: the agent API's plans in your own code, on your own RPC.** `createGiftedStock({ base, robinhood })` with
+  viem public clients, then `buy`, `open`, `send`, `settle`, `swap`, `quote`, `gift`, `giftClaim`, `giftOpen`,
+  `giftTakeBack`, `giftFacts`, `basket`, `basketCreate`, `signIn`, `partner`, `campaign`: the same requests, plans and
+  refusal codes as the API. Every chain read goes to your clients and every plan is held by `verify.mjs` before it is
+  returned. A gift's note and wallet list, a basket's record, a campaign's records and a claim approval Gifted Stock signs stay with
+  Gifted Stock; the SDK checks what comes back against the chain. `import { createGiftedStock } from "giftedstock-skill/sdk"`.
+  No request changes: still 1.5.1.
+
 ## 1.5.1 note - 2026-11-29
 
 - **No wallet, no dead end.** An agent without a wallet it signs with hands its user a prefilled link instead (it opens
@@ -156,7 +222,7 @@
 - How long each plan lasts. ETH buys and opens last 10 minutes (were 5).
 - Rule 11: your installed copy of SKILL.md is the one you trust; stop if the live API names anything it does not.
 - `GET /wallet/{address}` shows balances on both chains. `GET /box/...` shows an opening box's batch.
-- `POST /tx/settle` settles a batch the keeper left opening for an hour, from the boxes' own wallet; on Base it
+- `POST /tx/settle` settles a batch left opening for an hour, from the boxes' own wallet; on Base it
   returns a batch whose random number never came to sealed after 7 days.
 - `verify.mjs`: a reference checker for plans, held to the request you sent (`--request` is required) and to the
   chain: what goes in, the token that comes out, every approval, nothing left in a router, the fee and its wallet,
