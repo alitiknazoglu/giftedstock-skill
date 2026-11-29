@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1 note - 2026-11-29
+
+- **No wallet, no dead end.** An agent without a wallet it signs with hands its user a prefilled link instead (it opens
+  the buy, the swap or the gift filled in on giftedstock.com for them to check and sign), or points an assistant to the
+  MCP server at `https://mcp.giftedstock.com`. No request changes: still 1.5.1.
+
 ## 1.5.1 - 2026-11-29
 
 - **A manager accepts before acting.** A partner's owner can name any wallet a manager on the campaign vault alone. Now

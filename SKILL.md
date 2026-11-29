@@ -239,7 +239,7 @@ node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>'
 
 Send each step as it is: `{ to, data, value: BigInt(value), chainId }`. `value` is wei as a decimal string; `valueEth` is the same amount in ETH, for a wallet that takes ETH. Amounts in requests and answers are decimal strings in the token's own units (`"2"` USDC, `"0.0094"` NVDAc), never floats.
 
-A refusal is `{ "error": "<code>", "message": "<for your human>" }` with a 4xx status: act on `error`, show `message`. `429` means wait: `retry-after` and `retryIn` give the seconds. `503` `busy` means too busy for calls without an API key today: wait as long as `retry-after` says (a few minutes, or until 00:00 UTC) or send an API key. Any other `502` or `503`: try again shortly.
+A refusal is `{ "error": "<code>", "message": "<for your human>" }` with a 4xx status: act on `error`, show `message`. `429` means wait: `retry-after` and `retryIn` give the seconds. `503` `busy` means too busy for calls without an API key today: wait as long as `retry-after` says (a few minutes or until 00:00 UTC) or send an API key. Any other `502` or `503`: try again shortly.
 
 **Running on a server for many users?** Every call works without a key, limited per IP address. If your human's app calls us from one server, ask them for an API key from https://www.giftedstock.com/developers and send it as the `X-Api-Key` header on every call: the app gets its own limits instead. A key never acts for a wallet and never goes in a URL or a web page.
 
@@ -318,7 +318,7 @@ Every refusal is `{ "error": "<code>", "message": "<for your human>" }`: act on 
 | `needs_skill`, `skill_too_old`, `bad_skill` | the request named no or an older skill version | send `"skill": "1.5.1"` |
 | `would_revert`, `paused` | the contract would refuse it now, in words | the message says why: fix it or wait |
 | `rate_limited` (429), `unavailable` (502, 503) | too fast, or a read failed on our side | wait a minute (a 429: as long as `retry-after` says) and send it again |
-| `busy` (503) | too busy for calls without an API key today | wait as long as `retry-after` says (a few minutes, or until 00:00 UTC), or send an API key |
+| `busy` (503) | too busy for calls without an API key today | wait as long as `retry-after` says (a few minutes or until 00:00 UTC) or send an API key |
 
 Each section below names its own refusals too.
 
@@ -625,7 +625,7 @@ Never buy, open or trade only to verify unless your human says so: it is their m
 
 ## When to stop
 
-- You have no wallet you can sign with, or no ETH for gas on that chain.
+- You have no wallet you can sign with or no ETH for gas on that chain. Without a wallet, hand your human a prefilled link instead: it opens the buy, the swap or the gift filled in on https://www.giftedstock.com for them to check and sign (https://docs.giftedstock.com/developers/links). An assistant like Claude or ChatGPT can also add the MCP server at https://mcp.giftedstock.com.
 - A step's `to`, function, selector, spender or `chainId` is not one listed above, a call inside `multicall` or `execute` breaks its rule, or a claim's typed data is not your own `Claim`.
 - A gift's or basket's app-fee slot pays anyone but the fee wallet or the basket's maker, or more than 2.5% on top in all.
 - A campaign vault step is for a partner your wallet does not run, a prize other than the one you saved, or a payment over the vault's own quote; a confirmation (428) asks for something your human did not.
