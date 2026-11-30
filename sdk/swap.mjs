@@ -10,22 +10,27 @@
 //   them, for that stock alone; a token's price by what $1 of USDC buys of it now (the API's may be up to 30 s old);
 // - Robinhood Chain's: both boxes' stock lists on your Robinhood Chain client, Robinhood's public Stock Token registry
 //   and quotes and DexScreener's pair lists, as the API calls them; every v4 pool key read on your client;
-// - a bridge's quote from Relay's API, held to the same checks.
+// - a bridge's quote from Relay's API, held to the same checks, with Ethereum (ETH, USDC, USDT) and BNB Chain (USDT) too,
+//   read on your `ethereum` and `bnb` clients.
+// Skill 1.6.0's alone, as the API since 1 Dec 2026: an older skill named is refused (`skill_too_old`), none named is 1.6.0.
 import {
   decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, getAddress, hashStruct, isAddress, isHex,
   parseAbi, parseAbiParameters, parseEventLogs, slice, toFunctionSelector, toHex, zeroAddress,
 } from "viem";
 import * as D from "./data/swap.mjs";
-import { MULTICALL_BATCH, addressOf, amountOf, cached, chainOf, clientFor, intOf, noKeys, refuse, simulateOrSkip, step, units } from "./core.mjs";
+import { MULTICALL_BATCH, SDK_VERSION, addressOf, amountOf, bridgeChainOf, cached, checkSkill, clientFor, intOf, noKeys, refuse, simulateOrSkip, step, units } from "./core.mjs";
 
-const SKILL_LATEST = "1.5.2";
+const SKILL_LATEST = SDK_VERSION;
+const OUTER = new Set(["ethereum", "bnb"]);
+const isOuter = (c) => OUTER.has(c);
 const DEADLINE_S = 600n;
 const BRIDGE_VALID_S = 180n;
 const VENUE = { aerodrome: "Aerodrome", aero: "Aero" };
 const VENUE_NAME = { 1: "Aero", 2: "Uniswap v3", 4: "Uniswap v4" };
 const FIELDS = new Set(["wallet", "from", "to", "amount", "acceptPoolPriceBps", "regularWallet", "skill"]);
 const QUOTE_WALLET = "0x000000000000000000000000000000000000dEaD";
-const where = (chain) => (chain === "base" ? "Base" : "Robinhood Chain");
+const CHAIN_WORD = { base: "Base", robinhood: "Robinhood Chain", ethereum: "Ethereum", bnb: "BNB Chain" };
+const where = (chain) => CHAIN_WORD[chain] ?? "Robinhood Chain";
 const same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 const isZero = (a) => /^0x0{40}$/i.test(a);
 
@@ -239,18 +244,9 @@ async function getJson(url, ms = 8_000, init) {
   }
 }
 
-// ── skill ──
-function skillOf(v) {
-  if (v === undefined || v === null || v === "") return "1.2";
-  const m = typeof v === "string" ? /^1\.(\d{1,3})\.(\d{1,3})$/.exec(v.trim()) : null;
-  if (!m) throw refuse("bad_skill", `skill must be the version of the skill you follow, like "${SKILL_LATEST}"`);
-  return Number(m[1]) >= 5 ? "1.5" : Number(m[1]) >= 4 ? "1.4" : Number(m[1]) >= 3 ? "1.3" : "1.2";
-}
-const skillAtLeast = (skill, at) => Number(skill.split(".")[1]) >= Number(at.split(".")[1]);
-
 // ── tokens ──────────────────────────────────────────────────────────────────────────────
 
-const CASH_NAME = { USDC: "USD Coin", USDG: "Global Dollar", ETH: "Ether" };
+const CASH_NAME = { USDC: "USD Coin", USDG: "Global Dollar", USDT: "Tether USD", ETH: "Ether" };
 const isEthB = (b) => b.address === D.ZERO;
 const money = (chain) => D.BRIDGE_TOKENS.filter((b) => b.chain === chain).map((b) => ({
   chain, kind: "money", symbol: b.symbol, name: CASH_NAME[b.symbol], address: isEthB(b) ? D.NATIVE : b.address, decimals: b.decimals,
@@ -534,10 +530,7 @@ async function findToken(ctx, chain, raw, field) {
     blocked.set(token.toLowerCase(), why);
   };
   const known = [...money(chain)];
-  if (chain === "base") {
-    if (ctx.skill !== "1.2") known.push(...coins(chain));
-    else for (const c of D.SWAP_COINS) block(c.symbol, c.address, `swapping ${c.symbol} needs skill ${SKILL_LATEST}: install it, then send "skill": "${SKILL_LATEST}" with the request.`);
-  }
+  if (chain === "base") known.push(...coins(chain));
   const exact = (t) => (byAddress ? same(t.address, raw) : t.symbol.toLowerCase() === s);
   const hit = known.find(exact);
   if (hit) return hit;
@@ -626,10 +619,25 @@ async function findToken(ctx, chain, raw, field) {
 
 // ── the plan ─────────────────────────────────────────────────────────────────────
 
+/** A side: its chain - Base or Robinhood Chain, or "ethereum" or "bnb" (a bridge's side only) - and its token. */
 function sideOf(v, field) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw refuse("bad_side", `${field} must be an object: { chain, token }`);
   for (const k of Object.keys(v)) if (k !== "chain" && k !== "token") throw refuse("unknown_field", `${field}.${k.slice(0, 40)} is not a field here`);
-  return { chain: chainOf(v.chain, `${field}.chain`), token: v.token };
+  return { chain: bridgeChainOf(v.chain, `${field}.chain`), token: v.token };
+}
+const outerMoney = (chain) => D.BRIDGE_TOKENS.filter((b) => b.chain === chain).map((b) => b.symbol);
+const orList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}` : xs[0]);
+/** The money `raw` names on Ethereum or BNB Chain: ETH, USDC or USDT on Ethereum, USDT on BNB Chain. */
+function outerToken(chain, raw, field) {
+  if (typeof raw !== "string" || raw.length < 1 || raw.length > 64 || !/^[\w.$-]+$/.test(raw)) {
+    throw refuse("bad_token", `${field}.token must be ${orList(outerMoney(chain).map((x) => `"${x}"`))} on ${where(chain)} or its address`);
+  }
+  const s = raw.toLowerCase();
+  const hit = D.BRIDGE_TOKENS.find((b) => b.chain === chain && (b.symbol.toLowerCase() === s || (isEthB(b) ? s === D.NATIVE.toLowerCase() || s === D.ZERO : b.address.toLowerCase() === s)));
+  if (!hit) {
+    throw refuse("unknown_token", `${field}.token "${raw.slice(0, 64)}" does not bridge on ${where(chain)}: only ${orList(outerMoney(chain))} there, with Base (USDC, ETH) or Robinhood Chain (USDG, ETH). Nothing else trades on ${where(chain)} here`);
+  }
+  return { chain, kind: "money", symbol: hit.symbol, name: CASH_NAME[hit.symbol], address: isEthB(hit) ? D.NATIVE : hit.address, decimals: hit.decimals, priceFrom: isEthB(hit) ? "chainlink" : "dollar", inBoxes: false, priceOk: true, bridge: hit };
 }
 const short = (t, have, need) => refuse("insufficient_balance", `not enough ${t.symbol} on ${where(t.chain)}: the wallet has ${units(have, t.decimals)} and this needs ${units(need, t.decimals)}`);
 const allowanceOf = (pub, token, owner, spender) => pub.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [owner, spender] });
@@ -658,14 +666,28 @@ async function swapPlanOf(clients, body, quoteOnly = false) {
   }
   const wallet = addressOf(body.wallet, "wallet");
   if (wallet === zeroAddress) throw refuse("bad_address", "wallet must be the agent's own address");
-  const skill = skillOf(body.skill);
+  checkSkill(body.skill);
   const a = sideOf(body.from, "from");
   const b = sideOf(body.to, "to");
   const accept = quoteOnly ? D.POOL_MAX_BPS : body.acceptPoolPriceBps === undefined ? null : intOf(body.acceptPoolPriceBps, "acceptPoolPriceBps", 0, D.POOL_MAX_BPS);
   if (body.regularWallet !== undefined && body.regularWallet !== true) throw refuse("bad_request", "regularWallet is true or left out");
   refuseIndex(a.token);
   refuseIndex(b.token);
-  const ctx = { clients, skill, memo: new Map() };
+  const ctx = { clients, memo: new Map() };
+  // Ethereum or BNB Chain on a side: money only, bridged with Base or Robinhood Chain, never with each other
+  if (isOuter(a.chain) || isOuter(b.chain)) {
+    if (a.chain === b.chain) throw refuse("bridge_only", `nothing swaps on ${where(a.chain)} here: its ${orList(outerMoney(a.chain))} only bridges with Base or Robinhood Chain`);
+    if (isOuter(a.chain) && isOuter(b.chain)) throw refuse("not_bridgeable", "Ethereum and BNB Chain bridge with Base or Robinhood Chain, never with each other: bridge to Base or Robinhood Chain first");
+    const inner = isOuter(a.chain) ? b.chain : a.chain;
+    const sideToken = (side, field) => (isOuter(side.chain) ? outerToken(side.chain, side.token, field) : findToken(ctx, inner, side.token, field));
+    const from = await sideToken(a, "from");
+    const to = await sideToken(b, "to");
+    if (from.kind !== "money" || to.kind !== "money") {
+      throw refuse("not_bridgeable", `only money bridges with Ethereum and BNB Chain - ${orList(outerMoney("ethereum"))} on Ethereum, USDT on BNB Chain, for USDC or ETH on Base or USDG or ETH on Robinhood Chain and back. sell a stock or a token for its chain's dollar or ETH first.`);
+    }
+    const amount = amountOf(body.amount, from.decimals, "amount");
+    return bridgePlan(clients, wallet, from, to, amount, body.regularWallet === true, quoteOnly);
+  }
   // both read at once; a refusal of from's named first, as the API names it
   const pf = findToken(ctx, a.chain, a.token, "from");
   const pt = findToken(ctx, b.chain, b.token, "to");
@@ -679,14 +701,13 @@ async function swapPlanOf(clients, body, quoteOnly = false) {
       throw refuse("not_bridgeable", "stocks never cross chains: only money bridges - USDC or ETH on Base for USDG or ETH on Robinhood Chain and back. sell the stock for its chain's dollar or ETH first.");
     }
     if (from.kind !== "money" || to.kind !== "money") throw refuse("not_bridgeable", "only money bridges - USDC or ETH on Base for USDG or ETH on Robinhood Chain and back. sell the token for USDC or ETH first.");
-    if (quoteOnly) throw refuse("no_bridge_quote", "a bridge is quoted by Relay with its plan: ask for the plan (or the Swap tab) with the wallet that sends it");
-    return bridgePlan(clients, wallet, from, to, amount, body.regularWallet === true);
+    return bridgePlan(clients, wallet, from, to, amount, body.regularWallet === true, quoteOnly);
   }
   if (same(from.address, to.address)) throw refuse("same_token", "from and to are the same token");
   if (from.kind === "token" || to.kind === "token") {
     const other = from.kind === "token" ? to : from;
     if (other.kind !== "money") throw refuse("token_pair", `${from.kind === "token" ? from.symbol : to.symbol} trades against USDC or ETH only: sell it for USDC first`);
-    return baseTokenPlan(clients, wallet, from, to, amount, accept, skill, quoteOnly);
+    return baseTokenPlan(clients, wallet, from, to, amount, accept, quoteOnly);
   }
   if (from.kind === "stock" && to.kind === "stock") throw refuse("stock_for_stock", `a stock does not swap for another stock here: sell ${from.symbol} for ${from.chain === "base" ? "USDC" : "USDG"} or ETH first`);
   if (from.chain === "robinhood") return rhPlan(ctx, wallet, from, to, amount, quoteOnly);
@@ -699,23 +720,28 @@ async function swapPlanOf(clients, body, quoteOnly = false) {
 
 /**
  * `{ chain?, sell, buy, amount, skill? }` -> what that amount gets on the Swap tab now, with no wallet: the swap plan's own
- * quote and price checks, its summary only (GET /api/agent/v1/quote). One chain; a bridge is quoted with its plan.
+ * quote and price checks, its summary only (GET /api/agent/v1/quote): one chain, or a bridge's with `toChain`.
  */
 export async function quotePlan(clients, query = {}) {
   const get = (k) => (typeof query.get === "function" ? query.get(k) : query[k]) ?? null;
-  const chain = chainOf(get("chain") ?? "base");
+  // skill 1.6.0 or none, as every API read checks it; then the chains with /tx/swap's own refusal ("bsc" is told "bnb";
+  // review, 1 Dec 2026), `toChain` the chain a bridge goes to
+  checkSkill(get("skill"));
+  const chain = bridgeChainOf(get("chain") ?? "base", "chain");
+  const toRaw = get("toChain");
+  const toChain = toRaw === null ? chain : bridgeChainOf(toRaw, "toChain");
   const sell = get("sell");
   const buy = get("buy");
   const amount = get("amount");
   if (!sell || !buy || !amount) throw refuse("bad_request", "sell, buy and amount are needed: ?chain=base&sell=USDC&buy=NVDAc&amount=100");
-  const plan = await swapPlan(clients, { wallet: QUOTE_WALLET, skill: get("skill") ?? SKILL_LATEST, from: { chain, token: sell }, to: { chain, token: buy }, amount }, true).catch((e) => {
+  const plan = await swapPlan(clients, { wallet: QUOTE_WALLET, from: { chain, token: sell }, to: { chain: toChain, token: buy }, amount }, true).catch((e) => {
     if (e?.name === "GiftedStockError") {
       e.message = e.code === "same_token" ? "sell and buy are the same token" : e.message.replace(/\bfrom\.token\b|\bfrom\b(?= and)/g, "sell").replace(/\bto\.token\b/g, "buy");
     }
     throw e;
   });
   const notes = (plan.notes ?? []).filter((x) => !/approv|gas limit|in order|validUntil|router refuses|build the plan again/i.test(x));
-  return { chain, sell, buy, amount, quote: plan.summary, notes, note: "for showing: POST /api/agent/v1/tx/swap with your wallet builds the plan, quoting again" };
+  return { chain, ...(toChain !== chain ? { toChain } : {}), sell, buy, amount, quote: plan.summary, notes, note: "for showing: POST /api/agent/v1/tx/swap with your wallet builds the plan, quoting again" };
 }
 
 // ── Base ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -927,8 +953,8 @@ function coinPath(r, side, pay) {
   });
   return { venue: r.venue, router: r.venue === D.AERO ? D.AERO_ROUTER : D.SWAP_ROUTER02, tokens, params, path: r.venue === D.AERO ? slipstreamPath(tokens, params) : encodePacked(types, values) };
 }
-const coinPaths = (coin, side, pay, universal = true) =>
-  (D.COIN_ROUTES[coin.toLowerCase()] ?? []).filter((r) => r.venue === D.AERO || r.venue === D.UNI_V3 || (universal && r.venue === D.UNI_V4)).map((r) => coinPath(r, side, pay));
+const coinPaths = (coin, side, pay) =>
+  (D.COIN_ROUTES[coin.toLowerCase()] ?? []).filter((r) => r.venue === D.AERO || r.venue === D.UNI_V3 || r.venue === D.UNI_V4).map((r) => coinPath(r, side, pay));
 async function quoteCoinPath(pub, p, amountIn) {
   if (p.venue === D.UNI_V4) {
     let amount = amountIn;
@@ -991,14 +1017,14 @@ const tokenSwapCall = (p, inner, deadline, value) =>
     : { to: p.router, abi: router02MulticallAbi, functionName: "multicall", args: [deadline, inner], value };
 
 /** A token on Base bought or sold for USDC or ETH along the route its pools pay most on, as the API builds it. */
-async function baseTokenPlan(clients, wallet, from, to, amount, accept, skill, quoteOnly) {
+async function baseTokenPlan(clients, wallet, from, to, amount, accept, quoteOnly) {
   const pub = clientFor(clients, "base");
   const buying = to.kind === "token";
   const token = buying ? to : from;
   const ethIn = from.address === D.NATIVE;
   const ethOut = to.address === D.NATIVE;
   const feeBps = D.STOCK_FEE_BPS;
-  const paths = coinPaths(token.address, buying ? "buy" : "sell", ethIn || ethOut ? "eth" : "usdc", skillAtLeast(skill, "1.4"));
+  const paths = coinPaths(token.address, buying ? "buy" : "sell", ethIn || ethOut ? "eth" : "usdc");
   if (!paths.length) throw refuse("no_market", `no market for ${token.symbol} right now.`, 409);
   const small = amount / 100n;
   const [head, have, round, quotes, card8] = await Promise.all([
@@ -1388,7 +1414,7 @@ async function rhPlan(ctx, wallet, from, to, amount, quoteOnly) {
 
 class RelayError extends Error {}
 class BridgeRefused extends Error {}
-const CHAIN_ID = { base: 8453, robinhood: 4663 };
+const CHAIN_ID = { base: 8453, robinhood: 4663, ethereum: 1, bnb: 56 };
 const ORDER_V1_TYPES = {
   Order: [{ name: "version", type: "string" }, { name: "solverChainId", type: "string" }, { name: "solver", type: "address" }, { name: "salt", type: "uint256" }, { name: "inputs", type: "Input[]" }, { name: "output", type: "Output" }, { name: "fees", type: "Fee[]" }],
   Input: [{ name: "payment", type: "InputPayment" }, { name: "refunds", type: "InputRefund[]" }],
@@ -1478,11 +1504,17 @@ function bridgeShortfall(q, from, to, fairOut) {
   if (q.min >= bridgeFloor(from, to, fairOut)) return null;
   return q.inUsd > 0 && q.relayFeeUsd / q.inUsd > 0.01 ? "small" : "under";
 }
+/** What `amount` of `from` is worth in `to`'s units: one to one between the dollars (each at its own decimals: BNB Chain's
+ *  USDT has 18), Chainlink's ETH price across. */
 function bridgeFairOut(from, to, amount, ethPrice8) {
   if (isEthB(from) === isEthB(to)) return isEthB(from) ? amount : (amount * 10n ** BigInt(to.decimals)) / 10n ** BigInt(from.decimals);
   if (ethPrice8 === 0n) return 0n;
-  return isEthB(from) ? (amount * ethPrice8) / 10n ** 20n : (amount * 10n ** 20n) / ethPrice8;
+  return isEthB(from)
+    ? (amount * ethPrice8 * 10n ** BigInt(to.decimals)) / 10n ** 26n
+    : (amount * 10n ** 26n) / (ethPrice8 * 10n ** BigInt(from.decimals));
 }
+/** What `amount` of `t` is worth in dollars, 6 decimals. */
+const bridgeUsd6 = (t, amount, ethPrice8) => (isEthB(t) ? (amount * ethPrice8) / 10n ** 20n : (amount * 1_000_000n) / 10n ** BigInt(t.decimals));
 /** Relay's quote held to what was asked. */
 function checkBridge(q, want) {
   const chainId = CHAIN_ID[want.from.chain];
@@ -1535,8 +1567,12 @@ function checkBridge(q, want) {
   if (!payments.length || payments.some((p) => !same(p.recipient, want.user) || !same(p.currency, want.to.address))) throw new BridgeRefused("the order would pay another wallet or token");
   if ((order?.output?.calls ?? []).length) throw new BridgeRefused("the order carries calls");
   const inputs = order?.inputs ?? [];
+  // fees inside the order itself, besides the app fee the quote states: none in any quote seen (the API's own check)
+  if ((order?.fees ?? []).length) throw new BridgeRefused("the order carries fees of its own");
   if (!inputs.length || inputs.some((i) => i.payment?.chainId !== want.from.chain || !same(i.payment?.currency, want.from.address) || i.payment?.amount !== want.amount.toString())) throw new BridgeRefused("the order takes another token or amount");
-  const refundOk = (r) => same(r.recipient, want.user) && ((r.chainId === want.from.chain && same(r.currency, want.from.address)) || (r.chainId === want.to.chain && same(r.currency, want.to.address)));
+  // or on the other chain in what was sent, as Relay refunds between Base and Ethereum (ETH for ETH, USDC for USDC)
+  const sentThere = D.BRIDGE_TOKENS.find((b) => b.chain === want.to.chain && b.symbol === want.from.symbol)?.address;
+  const refundOk = (r) => same(r.recipient, want.user) && ((r.chainId === want.from.chain && same(r.currency, want.from.address)) || (r.chainId === want.to.chain && (same(r.currency, want.to.address) || (sentThere !== undefined && same(r.currency, sentThere)))));
   if (inputs.some((i) => (i.refunds ?? []).some((r) => !refundOk(r)))) throw new BridgeRefused("the order would refund another wallet");
   if (!same(q.raw.fees?.app?.currency?.address, want.from.address) || q.appFee * 10_000n < want.amount * BigInt(D.BRIDGE_FEE_BPS - 1)) throw new BridgeRefused("the bridge left out our fee");
   const orderMin = payments.reduce((s, p) => s + (typeof p.minimumAmount === "string" && /^\d+$/.test(p.minimumAmount) ? BigInt(p.minimumAmount) : 0n), 0n);
@@ -1547,29 +1583,60 @@ function checkBridge(q, want) {
   return { call };
 }
 
-const RH_BRIDGE_GAS = 2n * 250_000n;
+/** What a bridge from Robinhood Chain, Ethereum or BNB Chain needs for its own gas over any ETH it sends. */
+const BRIDGE_GAS = 2n * 250_000n;
+const contractCode = (code) => !!code && code !== "0x" && !code.toLowerCase().startsWith("0xef0100");
+const endRef = (t) => ({ chain: t.chain, token: t.symbol, address: t.address === D.NATIVE ? null : t.address });
 
-/** Money between Base and Robinhood Chain through Relay, never from a contract wallet, as the API builds it. */
-async function bridgePlan(clients, wallet, from, to, amount, regular) {
+/**
+ * ETH's price for a bridge, as the API reads it: the Robinhood Chain boxes' feed on your Robinhood Chain client; without
+ * one, Base's Chainlink feed on your Base client (an hour old at most). 0 with neither. `onBase` (a bridge leaving Base,
+ * Ethereum or BNB Chain - any but Robinhood Chain, 1 Dec 2026): Base's feed only, as the API and verify.mjs price it.
+ */
+async function bridgeEthPrice(clients, onBase = false) {
+  if (!onBase && (clients?.robinhood || clients?.[4663])) return rhEthPriceNow(clientFor(clients, "robinhood")).catch(() => 0n);
+  if (!(clients?.base || clients?.[8453])) return 0n;
+  const pub = clientFor(clients, "base");
+  const [[, answer, , at], head] = await Promise.all([pub.readContract({ address: D.BASE_ETH_USD_FEED, abi: feedAbi, functionName: "latestRoundData" }), pub.getBlock({ blockTag: "latest" })]);
+  return answer > 0n && head.timestamp - at <= BigInt(D.BASE_ETH_FEED_MAX_AGE_S) ? answer : 0n;
+}
+
+/**
+ * Money between two chains through Relay, never from a contract wallet, as the API builds it: Base and Robinhood Chain, and
+ * Ethereum (ETH, USDC, USDT) and BNB Chain (USDT) with either of them - $10 at least from Ethereum, the
+ * network fee there the wallet's own (ETH; BNB on BNB Chain), Ethereum USDT's approval set to 0 first when one is left.
+ * `quoteOnly`: Relay's quote for the quote wallet, held to the same checks, no wallet read.
+ */
+async function bridgePlan(clients, wallet, from, to, amount, regular, quoteOnly = false) {
   const bf = from.bridge;
   const bt = to.bridge;
   const pub = clientFor(clients, from.chain);
+  const outer = isOuter(from.chain) || isOuter(to.chain);
+  const otherPub = outer && !quoteOnly ? clientFor(clients, to.chain) : null;
   const priced = isEthB(bf) !== isEthB(bt);
-  const [code, nonce, have, head, ethPrice8] = await Promise.all([
-    pub.getCode({ address: wallet }),
-    pub.getTransactionCount({ address: wallet }),
-    isEthB(bf) ? pub.getBalance({ address: wallet }) : balanceOf(pub, bf.address, wallet),
+  const ethPriced = priced || (from.chain === "ethereum" && isEthB(bf));
+  // Base's feed whenever the money doesn't leave Robinhood Chain, as verify.mjs reads it (verification review, 1 Dec 2026:
+  // a bridge leaving Base read Robinhood Chain's)
+  const ethOnBase = from.chain !== "robinhood";
+  const [code, otherCode, nonce, have, head, ethPrice8] = await Promise.all([
+    quoteOnly ? undefined : pub.getCode({ address: wallet }),
+    otherPub ? otherPub.getCode({ address: wallet }) : undefined,
+    quoteOnly ? 1 : pub.getTransactionCount({ address: wallet }),
+    quoteOnly ? amount : isEthB(bf) ? pub.getBalance({ address: wallet }) : balanceOf(pub, bf.address, wallet),
     pub.getBlock({ blockTag: "latest" }),
-    priced ? rhEthPriceNow(clientFor(clients, "robinhood")).catch(() => 0n) : 0n,
+    ethPriced ? bridgeEthPrice(clients, ethOnBase).catch(() => 0n) : 0n,
   ]);
-  if (code && code !== "0x" && !code.toLowerCase().startsWith("0xef0100")) {
+  if (contractCode(code) || contractCode(otherCode)) {
     throw refuse("contract_wallet", "bridging needs a regular wallet: a smart contract wallet's address on one chain is not its own on the other, so what the bridge pays there would be stuck.");
   }
-  if ((!code || code === "0x") && nonce === 0 && !regular) {
+  if (!quoteOnly && (!code || code === "0x") && nonce === 0 && !regular) {
     throw refuse("confirm_regular_wallet", `this wallet has sent nothing on ${where(from.chain)} yet, so it could be a smart wallet not deployed so far, whose address on the other chain nobody controls. ask your human which it is: only if they say it is a regular wallet (a private key), send the same request with "regularWallet": true.`, 409);
   }
+  if (ethPriced && ethPrice8 === 0n) throw refuse("no_price", "no recent eth price right now. try again later.", 503);
+  if (from.chain === "ethereum" && bridgeUsd6(bf, amount, ethPrice8) < BigInt(D.ETHEREUM_MIN_USD) * 1_000_000n) {
+    throw refuse("too_small", `the least you can bridge from Ethereum is $${D.ETHEREUM_MIN_USD}: its network fee makes less pointless`);
+  }
   if (have < amount) throw short(from, have, amount);
-  if (priced && ethPrice8 === 0n) throw refuse("no_price", "no recent eth price right now. try again later.", 503);
   const q = await bridgeQuote(wallet, bf, bt, amount).catch((e) => {
     if (e instanceof RelayError) throw refuse("bridge_unavailable", e.message, 503);
     throw e;
@@ -1582,35 +1649,45 @@ async function bridgePlan(clients, wallet, from, to, amount, regular) {
     if (e instanceof BridgeRefused) throw refuse("bridge_refused", e.message, 409);
     throw e;
   }
-  if (from.chain === "robinhood") {
-    const [eth, gasPrice] = await Promise.all([pub.getBalance({ address: wallet }), pub.getGasPrice()]);
-    if (eth < (isEthB(bf) ? amount : 0n) + gasPrice * RH_BRIDGE_GAS) throw refuse("insufficient_balance", "not enough eth on Robinhood Chain to pay the network fee.");
+  const gas = from.chain === "bnb" ? "BNB" : "ETH";
+  if (from.chain !== "base" && !quoteOnly) {
+    const [native, gasPrice] = await Promise.all([pub.getBalance({ address: wallet }), pub.getGasPrice()]);
+    if (native < (isEthB(bf) ? amount : 0n) + gasPrice * BRIDGE_GAS) {
+      throw refuse("insufficient_balance", from.chain === "robinhood" ? "not enough eth on Robinhood Chain to pay the network fee." : `not enough ${gas} on ${where(from.chain)} to pay the network fee.`);
+    }
   }
   const steps = [];
-  const approving = !isEthB(bf) && (await allowanceOf(pub, bf.address, wallet, D.RELAY_DEPOSITORY)) < amount;
+  const left = !isEthB(bf) && !quoteOnly ? await allowanceOf(pub, bf.address, wallet, D.RELAY_DEPOSITORY) : 0n;
+  const approving = !isEthB(bf) && !quoteOnly && left < amount;
+  const usdtReset = approving && from.chain === "ethereum" && same(bf.address, D.ETH_USDT) && left > 0n;
+  if (usdtReset) steps.push(step(from.chain, { to: bf.address, abi: erc20Abi, functionName: "approve", args: [D.RELAY_DEPOSITORY, 0n] }, "set USDT's approval for Relay's Depository to 0 first (Ethereum's USDT refuses a new amount over one that isn't 0)"));
   if (approving) steps.push(step(from.chain, { to: bf.address, abi: erc20Abi, functionName: "approve", args: [D.RELAY_DEPOSITORY, amount] }, `approve exactly ${amt(amount, from)} for Relay's Depository`));
-  steps.push(step(from.chain, { to: D.RELAY_DEPOSITORY, abi: depositoryAbi, functionName: call.functionName, args: call.args, value: q.deposit.value }, `deposit ${amt(amount, from)} with Relay for at least ${amt(q.min, to)} on ${where(to.chain)}`));
+  steps.push(step(from.chain, { to: D.RELAY_DEPOSITORY, abi: depositoryAbi, functionName: call.functionName, args: call.args, value: q.deposit.value }, `deposit ${amt(amount, from)} with Relay${outer ? ` on ${where(from.chain)}` : ""} for at least ${amt(q.min, to)} on ${where(to.chain)}`));
   const validUntil = head.timestamp + BRIDGE_VALID_S;
   return {
     action: "bridge",
     chain: from.chain,
     steps,
     summary: {
-      from: { ...tokenRef(from), amount: units(amount, from.decimals) },
-      to: { ...tokenRef(to), expectedOut: units(q.out, to.decimals), minimumOut: units(q.min, to.decimals) },
+      from: { ...endRef(from), chainId: CHAIN_ID[from.chain], amount: units(amount, from.decimals) },
+      to: { ...endRef(to), chainId: CHAIN_ID[to.chain], expectedOut: units(q.out, to.decimals), minimumOut: units(q.min, to.decimals) },
       fee: { bps: D.BRIDGE_FEE_BPS, percent: feePct(D.BRIDGE_FEE_BPS), amount: units(q.appFee, from.decimals), token: from.symbol, to: D.FEE_TO, how: "Relay's app fee, out of the deposit, credited to the fee wallet", relayFeeUsd: q.relayFeeUsd.toString() },
+      networkFee: { chain: from.chain, paidIn: gas },
       route: { venue: "relay", depository: D.RELAY_DEPOSITORY, requestId: q.requestId, orderId: q.orderId, order: q.raw.protocol.v2.orderData, follow: `https://relay.link/transaction/${q.requestId}`, status: `https://api.relay.link/intents/status/v3?requestId=${q.requestId}`, seconds: q.seconds },
       priceCheck: {
-        reference: priced ? "chainlink eth/usd (Robinhood Chain boxes' feed)" : isEthB(bf) ? "eth for eth" : "a dollar for a dollar",
-        ...(priced ? { ethPrice: units(ethPrice8, 8) } : {}),
+        reference: priced ? (ethOnBase ? "chainlink eth/usd (Base's feed)" : "chainlink eth/usd (Robinhood Chain boxes' feed)") : isEthB(bf) ? "eth for eth" : "a dollar for a dollar",
+        ...(ethPriced ? { ethPrice: units(ethPrice8, 8) } : {}),
         fairOut: units(fairOut, to.decimals), floor: units(bridgeFloor(bf, bt, fairOut), to.decimals), guaranteedOut: units(q.min, to.decimals),
         maxShortBps: bridgeMaxShort(bf, bt), result: "the guaranteed minimum is within the limit",
+        ...(from.chain === "ethereum" ? { leastUsd: String(D.ETHEREUM_MIN_USD) } : {}),
       },
       slippageBps: D.BRIDGE_SLIPPAGE_BPS,
     },
     validUntil: Number(validUntil),
     notes: [
       "send the steps in order from wallet, each once the one before has confirmed",
+      ...(outer ? [`every step is on ${where(from.chain)} (chainId ${CHAIN_ID[from.chain]}): its network fee is the wallet's own, in ${gas}`] : []),
+      ...(usdtReset ? ["Ethereum's USDT refuses a new approval over one that isn't 0: the first step sets it to 0, the next to the exact amount"] : []),
       ...(approving ? ["the approval is for the exact amount: if you drop the plan, set it back to 0"] : []),
       "Relay's quote is a price of the moment: send the deposit before validUntil or build the plan again",
       "a solver pays the other chain usually within seconds, sometimes a few minutes; an order nobody fills is refunded to this wallet",

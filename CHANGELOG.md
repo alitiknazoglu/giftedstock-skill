@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.6.0 - 2026-12-01
+
+- **Bridges with Ethereum and BNB Chain.** `POST /api/agent/v1/tx/swap` takes `"ethereum"` (ETH, USDC, USDT) or `"bnb"`
+  (BNB Chain: USDT, 18 decimals there) as one side's chain, with Base (USDC, ETH) or Robinhood Chain (USDG, ETH) on the
+  other, both ways - never Ethereum with BNB Chain (`not_bridgeable`), no swap on either (`bridge_only`). Every step is
+  on the chain the money leaves and its network fee is your wallet's own there: ETH on Ethereum, BNB on BNB Chain
+  (`summary.networkFee`). From Ethereum the least is $10 (`too_small`). On Ethereum a USDT approval comes as two steps
+  when one is left: `approve(0)`, then the exact amount, as that token refuses a new amount over one that isn't 0. The
+  same checks as every bridge: Relay's quote held to a dollar for a dollar or ETH's Chainlink price, 3% at most under it
+  (4% with ETH), our 1% fee, a regular wallet only (its code read on both chains).
+- **Reads.** `GET /tokens?chain=ethereum|bnb&skill=1.6.0` lists the money that bridges there; `GET /quote` takes
+  `toChain` to quote a bridge with no wallet (`?chain=bnb&sell=USDT&toChain=base&buy=USDC&amount=20&skill=1.6.0`). The
+  index (`GET /api/agent/v1?skill=1.6.0`) names both chains, Relay's Depository on each and its functions.
+- **Send `"skill": "1.6.0"`.** Older skill versions are no longer served: a request naming one (1.0.0 to 1.5.2) is
+  refused with `skill_too_old` (install 1.6.0); a request with no version is answered as 1.6.0. The old gift router,
+  gifts paid with tokens held and every earlier version's contract list are gone from the API.
+- **`verify.mjs` 1.6.0** pins chain ids 1 and 56 (Relay's Depository; USDC and USDT on Ethereum, USDT on BNB Chain),
+  holds their bridges to the same payout rules (each dollar at its own decimals, ETH at Base's Chainlink price), allows
+  Ethereum USDT's `approve(0)` before its exact approval and stops any bridge from a contract wallet (code that is not an
+  EIP-7702 delegation) where the money leaves and where it lands when you gave that chain's client. A refund on the
+  chain it pays may also be in what you sent (Relay refunds ETH for ETH and USDC for USDC between Base and Ethereum).
+- **New environment variables.** `BNB_RPC_URL` (BNB Chain's client, for a bridge from it) and `MAINNET_RPC_URL`, now
+  also Ethereum's client for a bridge from it (it already resolved `.eth` names). Without the client for the chain a
+  bridge leaves, `verify.mjs` stops: nothing there could be checked. The example script reads both.
+- **SDK.** `createGiftedStock({ base, robinhood, ethereum, bnb, mainnet })`: an `ethereum` client doubles as `mainnet`;
+  `swap` bridges with the new chains and `quote` takes `toChain`, as the API does. A bridge's dollars are valued at each
+  one's own decimals and an order carrying fees of its own is refused, as the API refuses it. Like the API it refuses an
+  older `skill` with `skill_too_old` and plans a request with none as 1.6.0.
+  A bridge leaving Base, Ethereum or BNB Chain prices ETH at Base's Chainlink feed, as `verify.mjs` does; a burned
+  box is refused with `burned` (409) in an open, a send or a settle, as the API refuses it.
+- **Example script.** Ethereum's and BNB Chain's clients only with your own `MAINNET_RPC_URL` or `BNB_RPC_URL`, never
+  a default public RPC.
+
 ## 1.5.2 - 2026-11-29
 
 - **Top up a gift link.** `POST /api/agent/v1/tx/gift/top-up` with `{ wallet, skill, batchId, boxes, payWith }`: more

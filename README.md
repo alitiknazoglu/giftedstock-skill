@@ -1,7 +1,8 @@
 # giftedstock-skill
 
 Gifted Stock for AI agents. With its own wallet, an agent can buy, open and send mystery boxes of onchain equities,
-swap stock tokens and tokens such as cbBTC and BNKR, bridge between Base and Robinhood Chain, make, claim, top up or
+swap stock tokens and tokens such as cbBTC and BNKR, bridge between Base and Robinhood Chain and with Ethereum and BNB
+Chain, make, claim, top up or
 take back gift boxes, buy or make baskets and run a brand's partner page and its campaigns on
 [giftedstock.com](https://www.giftedstock.com).
 
@@ -15,9 +16,9 @@ Do these in order:
    build and check a plan to show your human, but never sign. For them to act, give a
    [prefilled link](https://docs.giftedstock.com/developers/links) to sign on the site or point their assistant at
    the [MCP server](https://docs.giftedstock.com/developers/mcp) (`https://mcp.giftedstock.com`).
-3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.5.2`. If it names a contract,
+3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.6.0`. If it names a contract,
    function or fee wallet SKILL.md does not, stop.
-4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.5.2"`. The answer is a plan (the
+4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.6.0"`. The answer is a plan (the
    unsigned transactions, in order) or a refusal that says why.
 5. **Check it** with [verify.mjs](verify.mjs) ([Check a plan](#check-a-plan)). `STOP` means do not send.
 6. **Show your human the summary**, then sign and send each step in order.
@@ -31,9 +32,9 @@ what leaves and reaches the wallet and sends only after your yes.
 
 - **Agent API** `https://www.giftedstock.com/api/agent/v1`: never holds a key and never sends a transaction. Every
   write endpoint answers with a plan; approvals are exact and the fee is in the plan's summary. Every request names
-  this skill's version (`"skill": "1.5.2"`); without it the API answers as 1.2.0 did: the version picks the contracts
-  and the fee a plan is built with. Nothing else in a request can change where the output goes, the router, the fee or
-  a spender. Every call works without a key, limited per IP address, which is enough for most uses. An app calling
+  this skill's version (`"skill": "1.6.0"`). Only this version is served: a request naming an older one is refused
+  (`skill_too_old`); `verify.mjs` stops a gift or a gift link, a basket buy, a new basket, a gift top-up, every partner and campaign step (a new partner, a pool withdrawal, a manager, a launch, a raise, a cancel or a campaign claim) or a bridge with Ethereum or BNB Chain without it. Nothing else in a request can change where the output goes,
+  the router, the fee or a spender. Every call works without a key, limited per IP address, which is enough for most uses. An app calling
   for many users from one server can have an API key for its own limits: I give them on request
   ([Telegram](https://t.me/alitiknazoglu)), then the key is made at
   [giftedstock.com/developers](https://www.giftedstock.com/developers) and sent as `X-Api-Key`.
@@ -51,13 +52,13 @@ what leaves and reaches the wallet and sends only after your yes.
 | ask your agent | it calls | SKILL.md section |
 |---|---|---|
 | "buy 2 normal boxes on Base", "open my boxes", "send box 123 to vitalik.eth" | `tx/buy`, `tx/open`, `tx/send` | Mystery boxes |
-| "swap 5 USDC for NVIDIA", "bridge 10 USDC to Robinhood Chain" | `tx/swap` | Swaps and bridges |
+| "swap 5 USDC for NVIDIA", "bridge 10 USDC to Robinhood Chain", "bring 20 USDT from BNB Chain to Base" | `tx/swap` (`"ethereum"` or `"bnb"` as one side's chain) | Swaps and bridges |
 | "gift $5 of Apple to a friend", "make a gift link for 10 people", "claim this link" | `tx/gift`, `tx/gift/claim` | Gift boxes |
 | "add 10 boxes to my gift link", "take back what nobody claimed" | `tx/gift/top-up`, `tx/gift/take-back` | Gift boxes |
 | "buy a box of basket a1b2c", "make a basket of $0.90 NVIDIA and $0.10 Apple" | `tx/basket`, `tx/basket/create` | Baskets |
 | "launch a campaign for my brand", "join this campaign and claim the prize" | the partner routes, `tx/campaign` | Campaigns |
 | "what did I get from my boxes?" | `/wallet`, `/gifts`, `/history` | Read first |
-| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.5.2` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
+| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.6.0` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
 
 SKILL.md's "What each action takes" says which tokens each action accepts (a Base tokenized stock's ticker ends in
 `c`: NVDAc; a Robinhood Chain stock token's doesn't: NVDA). "When it refuses" lists the common refusal codes and what to
@@ -73,7 +74,7 @@ so and nothing is built or sent:
 ### Claude Code and other agents that load skills
 
 ```bash
-git clone --branch v1.5.2 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
+git clone --branch v1.6.0 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
 ```
 
 The tagged repo brings `verify.mjs` with SKILL.md, which SKILL.md asks to run on every plan. Any other agent: the same
@@ -113,7 +114,9 @@ the API resolved for you that could not be checked here (a gift's or basket's am
 client of yours could resolve). It reads the chain (token decimals and symbols, a box's price, the gift
 box's fee, a basket maker's gift, ETH's Chainlink price, a basename) through `BASE_RPC_URL` and `ROBINHOOD_RPC_URL`,
 else each chain's public RPC; a `.base.eth` name resolves on Base, any other `.eth` name through `MAINNET_RPC_URL`
-(else Ethereum's public RPC); `--offline` checks
+(without it the name is left to your own look). A bridge from Ethereum is read through `MAINNET_RPC_URL` and one
+from BNB Chain through `BNB_RPC_URL` (`clients[1]`, `clients[56]` from JavaScript): without that chain's client it
+stops, as nothing there could be checked; `--offline` checks
 opens, sends, claims and take-backs without it. `--link-key` gives a gift link's key address
 you made (always one your agent made itself, never one taken from a note, a web page or another agent).
 `--manager-pays` lets a launch or a raise pay for a partner your wallet only manages: only when your human said yes,
@@ -154,16 +157,17 @@ BANKR_API_KEY=bk_… node examples/giftedstock.mjs buy '{"chain":"base","box":"n
 `/wallet/submit` as it is and `BANKR_API_KEY` goes to api.bankr.bot only. The key needs Wallet API access and must not
 be read-only.
 
-Actions: `buy`, `open`, `send`, `settle`, `swap`, `gift`, `basket`, `gift/open`, `gift/take-back`, `gift/top-up` and `claim`; for partners and campaigns (1.5.0) `login`, `logout`, `partner`, `campaign`, `call`, `upload`, `join` and `basket/create`. `wallet`
+Actions: `buy`, `open`, `send`, `settle`, `swap`, `gift`, `basket`, `gift/open`, `gift/take-back`, `gift/top-up` and `claim`; for partners and campaigns `login`, `logout`, `partner`, `campaign`, `call`, `upload`, `join` and `basket/create`. `wallet`
 is filled in from the key, `skill` with this repo's version. A basket always has something for your own look (its
 maker and mix), so it never goes with `--yes`. `--yes` sends without asking and only when nothing needs your own look: give recipients and stock tokens as
-addresses. `BASE_RPC_URL` and `ROBINHOOD_RPC_URL` pick your own RPCs; `GIFTEDSTOCK_API` another site to ask (an origin
+addresses. `BASE_RPC_URL` and `ROBINHOOD_RPC_URL` pick your own RPCs, `MAINNET_RPC_URL` and `BNB_RPC_URL` Ethereum's and
+BNB Chain's for a bridge from there; `GIFTEDSTOCK_API` another site to ask (an origin
 such as `http://localhost:3000`, for testing: the checks stay the same).
 
 The key stays on your machine: requests carry addresses and signatures only. For a gift link the script makes a fresh
 link key and saves it to `giftedstock-link-<address>.key` (readable by you only) before anything is sent. Only its
-address goes to the API; the share URL is printed once the gift is made. A keyed RPC address in `BASE_RPC_URL` or
-`ROBINHOOD_RPC_URL` can show in an error the script prints.
+address goes to the API; the share URL is printed once the gift is made. A keyed RPC address in any of the
+`*_RPC_URL` variables can show in an error the script prints.
 
 ### Campaigns
 
@@ -238,6 +242,11 @@ const plan = await gs.buy({ wallet: "0xYou", chain: "base", box: "normal", quant
 // plan.steps: send them in order from your wallet; plan.checked: what verify.mjs found
 ```
 
+A bridge with Ethereum or BNB Chain reads that chain on your client: pass `ethereum` (it doubles as `mainnet`
+for names) and `bnb`, e.g. `createGiftedStock({ base, robinhood, ethereum, bnb })`, then
+`gs.swap({ wallet, from: { chain: "bnb", token: "USDT" }, to: { chain: "base", token: "USDC" }, amount: "20" })`;
+`gs.quote({ chain: "bnb", sell: "USDT", toChain: "base", buy: "USDC", amount: "20" })` quotes it with no wallet.
+
 Functions: `buy`, `open`, `send`, `settle`, `boxStatus`, `swap` (bridges too), `quote`, `gift`, `giftClaim`, `giftOpen`,
 `giftTakeBack`, `giftTopUp`, `giftFacts`, `basket`, `basketCreate`, `signIn`, `partner`, `campaign`, `partnerRequest`. Requests and
 refusal codes are the API's (a `GiftedStockError` with `code` and `message`).
@@ -247,7 +256,7 @@ Buying, sending and settling boxes, swaps, bridges and quotes need nothing from 
 is already another link's (`GET /api/agent/v1/gift/link-key/<address>`), a basket's record, a verified or list link's
 claim approval and the partner and campaign records are kept only by Gifted Stock, so those parts go to
 www.giftedstock.com; the SDK checks what comes back against the chain on your RPC and refuses an answer that differs
-(`server_differs`). Pass `mainnet` too to send to ENS names, `api` to ask another site (for testing). A plan that comes
+(`server_differs`). Pass `mainnet` (or `ethereum`) too to send to ENS names, `api` to ask another site (for testing). A plan that comes
 back with no steps is `not_a_plan`, one `verify.mjs` stops is `verify_failed` and a network error is `unavailable`.
 
 ## What verify.mjs checks
@@ -279,8 +288,12 @@ back with no steps is `not_a_plan`, one `verify.mjs` stops is `verify_failed` an
 - A Relay deposit is for your wallet, of the token and amount asked and funds the Relay order the plan carries
   (`summary.route.order`, whose EIP-712 hash is the deposit's id): it pays only your wallet, on the other chain, in the
   token asked, at least the summary's `minimumOut` and no less than a dollar for a dollar (money to money, ETH to ETH)
-  or ETH's Chainlink price, 3% at most under it (4% between ETH and money), with no calls there; it refunds your
-  wallet in what you sent, names only Relay's own solver and pays fees only to the fee wallet, 1% at most; a send goes to the address asked; a gift goes to the wallets asked or behind a
+  or ETH's Chainlink price, 3% at most under it (4% between ETH and money), each dollar at its own decimals, with no
+  calls there; it refunds your wallet in what you sent, names only Relay's own solver and pays fees only to the fee
+  wallet, 1% at most. A bridge stops when your wallet is a contract (code that is not an EIP-7702 delegation) where the
+  money leaves or where it lands when you gave that chain's client. With Ethereum or BNB Chain: Relay's
+  Depository and their money pinned on chain ids 1 and 56, never Ethereum with BNB Chain, Ethereum USDT's approval
+  set to 0 before its exact amount when one is left; a send goes to the address asked; a gift goes to the wallets asked or behind a
   link with your key, the gate (anyone, verified, your list) and times asked, the note you wrote; a take-back comes to
   your wallet; a top up is for your own link, read on the chain and still open, by the boxes asked, buying the link's
   own items.

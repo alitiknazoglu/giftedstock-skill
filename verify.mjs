@@ -13,13 +13,16 @@
  * `ok` false: do not send. `review`: what the API resolved for you (a name to an address, a symbol to a token): check
  * it is what your human meant. `unchecked`: what this file cannot see. `expect`: what a swap or bridge must take from the wallet and bring it, for a
  * dry run to hold the plan to. The command line reads the chain through BASE_RPC_URL
- * and ROBINHOOD_RPC_URL, else each chain's public RPC (and Ethereum's through MAINNET_RPC_URL, only to resolve .eth names:
- * `clients[1]` from JavaScript); --offline checks opens, sends, claims and take-backs without it.
+ * and ROBINHOOD_RPC_URL, else each chain's public RPC; Ethereum's through MAINNET_RPC_URL (a bridge from Ethereum and .eth
+ * names: `clients[1]` from JavaScript) and BNB Chain's through BNB_RPC_URL (a bridge from BNB Chain: `clients[56]`), only
+ * when set; --offline checks opens, sends, claims and take-backs without it.
  *
  * 1.3.0: a gift or a basket goes through router v2 (each item on its own exchange, ETH an item) with the app-fee slot
  * filled - the fee wallet's, or a basket maker's shown by a gift of theirs on the chain - 2.5% on top in all; a token
  * (cbBTC, BNKR...) swaps through Aero's router or Uniswap's SwapRouter02; no gift paid with tokens held. Requests carry
- * "skill": "1.3.0" (a gift or a basket without it is refused here: the API answers it as 1.2.0 did).
+ * this file's version: a gift, a basket, a top up, a vault step or a bridge with Ethereum or BNB Chain without it stops
+ * here (since 1 Dec 2026 the API serves 1.6.0 alone and refuses older versions; without a version it plans its latest,
+ * which may one day be newer than this file).
  *
  * 1.5.1: a launch or a raise that pays (boxes bought, a campaign fee) for a partner your wallet only manages stops unless
  * your human said yes to it (--manager-pays, `managerPays: true`): its owner can cancel before the start and take back
@@ -27,6 +30,12 @@
  *
  * 1.5.2: a gift link's top up (the gift router's topUp): your own link, read on the chain, the boxes asked, each item the
  * link's own bought for no more than it costs now, the fee and its slot as at create.
+ *
+ * 1.6.0: bridges with Ethereum (ETH, USDC, USDT) and BNB Chain (USDT, 18 decimals there), with Base or Robinhood Chain and
+ * never with each other: Relay's Depository and those tokens pinned on chain ids 1 and 56, the same payout checks (a dollar
+ * for a dollar at each one's decimals, ETH at Base's Chainlink price), Ethereum USDT's approve(0) before its exact approval,
+ * and every bridge stops for a contract wallet (code that is not an EIP-7702 delegation) where the money leaves and where
+ * it lands when a client for that chain is given. A bridge from a chain with no client of yours is not checked: it stops.
  *
  * 29 Nov 2026 (security review): a token named by its ticker must be a real stock token (Base: the 0xb2 address every
  * tokenized stock has, or a token's pinned address; Robinhood Chain: Robinhood's stock token beacon) or the plan stops; a
@@ -47,7 +56,7 @@ import {
 } from "viem";
 import { formatAbiItem } from "viem/utils";
 
-export const VERSION = "1.5.2";
+export const VERSION = "1.6.0";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.
@@ -75,12 +84,22 @@ export const PINNED = {
     relayDepository: "0x4cD00E387622C35bDDB9b4c962C136462338BC31",
     campaignVault: "0xc5Fefb7D57c5D58DbC1E6C8D0B637C15F1cAb1Af",
   },
+  // 1.6.0: Ethereum and BNB Chain, where a step only bridges: Relay's Depository, the same address as on Base
+  1: { relayDepository: "0x4cD00E387622C35bDDB9b4c962C136462338BC31" },
+  56: { relayDepository: "0x4cD00E387622C35bDDB9b4c962C136462338BC31" },
 };
 /** Each chain's money (6 decimals) and its WETH, which swaps trade ETH as. */
 export const MONEY = {
   8453: { symbol: "USDC", address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", weth: "0x4200000000000000000000000000000000000006" },
   4663: { symbol: "USDG", address: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", weth: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73" },
 };
+/** 1.6.0: the money that bridges on Ethereum and BNB Chain (Relay's own list), by symbol: never anything else there. */
+export const OUTER_MONEY = {
+  1: { USDC: { address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6 }, USDT: { address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6 } },
+  56: { USDT: { address: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 } },
+};
+/** Ethereum's USDT refuses a new approval over one that isn't 0: its plan may set it to 0 first. */
+const ETH_USDT = OUTER_MONEY[1].USDT.address;
 /**
  * The only Uniswap v4 pools with a hook a swap may trade through, by their whole key (currency0, currency1, fee,
  * tickSpacing, hooks), by chain: on Base AXIS/USDC (its hook can refuse a swap, never take from one: its address flags
@@ -147,8 +166,12 @@ const ROUTER_ITSELF = "0x0000000000000000000000000000000000000002";
 const ALL = 1n << 255n;
 /** A gift link for verified wallets names this rule as its gate. */
 const VERIFIED_RULE = keccak256(toBytes("gifted-stock verified v1"));
-const CHAIN_ID = { base: 8453, robinhood: 4663 };
-const CHAIN_NAME = { 8453: "Base", 4663: "Robinhood Chain" };
+const CHAIN_ID = { base: 8453, robinhood: 4663, ethereum: 1, bnb: 56 };
+const CHAIN_NAME = { 8453: "Base", 4663: "Robinhood Chain", 1: "Ethereum", 56: "BNB Chain" };
+/** Ethereum and BNB Chain (1.6.0): money only bridges there, with Base or Robinhood Chain. */
+const OUTER_IDS = new Set([1, 56]);
+/** Where each chain's own key for a client comes from on the command line. */
+const RPC_ENV = { 8453: "BASE_RPC_URL", 4663: "ROBINHOOD_RPC_URL", 1: "MAINNET_RPC_URL", 56: "BNB_RPC_URL" };
 const DAY = 86_400;
 
 // The only functions a plan calls on each contract. Anything else - setApprovalForAll, approve or transferFrom on a
@@ -263,6 +286,8 @@ const v4QuoterAbi = parseAbi([
 const ABI_OF = {
   8453: { normalBox: baseBoxAbi, premiumBox: baseBoxAbi, giftBox: giftAbi, giftRouter: giftRouterAbi, aerodromeRouter: routerAbi, aeroRouter: routerAbi, uniswapRouter02: router02Abi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi },
   4663: { normalBox: rhBoxAbi, premiumBox: rhBoxAbi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi },
+  1: { relayDepository: relayAbi },
+  56: { relayDepository: relayAbi },
 };
 
 const sig = (abi) => abi.filter((x) => x.type === "function").map((f) => ({ signature: formatAbiItem(f), selector: toFunctionSelector(f) }));
@@ -270,6 +295,8 @@ const sig = (abi) => abi.filter((x) => x.type === "function").map((f) => ({ sign
 export const FUNCTIONS = {
   base: Object.fromEntries(Object.entries(ABI_OF[8453]).map(([k, abi]) => [k, sig(abi)])),
   robinhood: Object.fromEntries(Object.entries(ABI_OF[4663]).map(([k, abi]) => [k, sig(abi)])),
+  ethereum: Object.fromEntries(Object.entries(ABI_OF[1]).map(([k, abi]) => [k, sig(abi)])),
+  bnb: Object.fromEntries(Object.entries(ABI_OF[56]).map(([k, abi]) => [k, sig(abi)])),
   token: sig(approveAbi),
   // every call a Base router's multicall may hold: Aerodrome's and Aero's, and SwapRouter02's own exactInput
   multicall: [...sig(routerInnerAbi), ...sig(router02InnerAbi)].filter((f, i, all) => all.findIndex((g) => g.signature === f.signature) === i),
@@ -300,7 +327,8 @@ const VAULT_ACTION_OF = { create: "partner_create", withdraw: "pool_withdraw", m
 /** The actions a plan can be, and which of them are checked against the chain itself. */
 export const ACTIONS = ["buy", "open", "send", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_claim", "gift_open", "gift_take_back", "gift_top_up", ...VAULT_ACTIONS];
 const READS_CHAIN = new Set(["buy", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS]);
-/** The actions whose plan 1.3.0 builds differently from 1.2.0 (and the vault's, 1.5.0's own): their request must name this version. */
+/** The actions whose request must name this version: the API plans its latest without one, which may one day be newer than
+ *  this file (1 Dec 2026: the API serves 1.6.0 alone; before, it answered a request with no version as 1.2.0). */
 const NEEDS_SKILL = new Set(["gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS]);
 
 /** What a request body asks for, by its shape: the plan must be that, whatever it calls itself. */
@@ -461,7 +489,9 @@ function wordsFor(pub, chainId) {
   const known = new Map();
   return async (token, amount) => {
     if (same(token, zeroAddress)) return `${formatUnits(amount, 18)} ETH`;
-    if (same(token, MONEY[chainId].address)) return `${formatUnits(amount, 6)} ${MONEY[chainId].symbol}`;
+    if (MONEY[chainId] && same(token, MONEY[chainId].address)) return `${formatUnits(amount, 6)} ${MONEY[chainId].symbol}`;
+    const outer = Object.entries(OUTER_MONEY[chainId] ?? {}).find(([, t]) => same(t.address, token));
+    if (outer) return `${formatUnits(amount, outer[1].decimals)} ${outer[0]}`;
     if (!pub) return `${amount} raw units of ${token}`;
     if (!known.has(token)) {
       const [d, s] = await Promise.all([
@@ -476,17 +506,38 @@ function wordsFor(pub, chainId) {
   };
 }
 
-/** What a bridge pays on the other chain: ETH or that chain's money (USDC on Base, USDG on Robinhood Chain), nothing else. */
+/**
+ * The money a bridge side names on Ethereum or BNB Chain (1.6.0): ETH on Ethereum or a dollar this file pins there by its
+ * symbol or address. Nothing else crosses from or to those chains.
+ */
+function outerMoneyOf(chainId, asked, field) {
+  if (typeof asked !== "string" || !asked) stop(`${field} names no token`);
+  if (chainId === 1 && (/^eth$/i.test(asked) || same(asked, zeroAddress))) return { address: zeroAddress, decimals: 18, symbol: "ETH", kind: "eth" };
+  const hit = Object.entries(OUTER_MONEY[chainId]).find(([sym, t]) => same(asked, sym) || same(asked, t.address));
+  if (!hit) stop(`${field}: a bridge moves ${chainId === 1 ? "ETH, USDC or USDT" : "USDT"} on ${CHAIN_NAME[chainId]}, not ${clean(asked, 60)}`);
+  return { address: getAddress(hit[1].address), decimals: hit[1].decimals, symbol: hit[0], kind: "money" };
+}
+
+/** What a bridge pays on the other chain: ETH or that chain's money (USDC on Base, USDG on Robinhood Chain; on Ethereum USDC
+ *  or USDT, on BNB Chain USDT), nothing else; never Ethereum with BNB Chain. */
 function bridgeTo(r, fromChainId) {
   const chainId = CHAIN_ID[r.to?.chain];
-  if (!chainId || chainId === fromChainId) stop("a bridge goes to the other chain: request.to.chain is base or robinhood, not the one it leaves");
+  if (!chainId || chainId === fromChainId) stop("a bridge goes to another chain: request.to.chain is base, robinhood, ethereum or bnb, not the one it leaves");
+  if (OUTER_IDS.has(chainId) && OUTER_IDS.has(fromChainId)) stop("Ethereum and BNB Chain bridge with Base or Robinhood Chain, never with each other");
   const asked = r.to?.token;
   if (typeof asked !== "string" || !asked) stop("to names no token");
+  if (OUTER_IDS.has(chainId)) {
+    const t = outerMoneyOf(chainId, asked, "to");
+    return { chain: r.to.chain, address: t.address, decimals: t.decimals, symbol: t.symbol };
+  }
   if (/^eth$/i.test(asked) || same(asked, zeroAddress)) return { chain: r.to.chain, address: zeroAddress, decimals: 18, symbol: "ETH" };
   const m = MONEY[chainId];
   if (same(asked, m.symbol) || same(asked, m.address)) return { chain: r.to.chain, address: getAddress(m.address), decimals: 6, symbol: m.symbol };
   stop(`a bridge pays ETH or ${m.symbol} on ${CHAIN_NAME[chainId]}, not ${asked.slice(0, 60)}`);
 }
+
+/** Code at an address that makes it a contract wallet: any but none and an EIP-7702 delegation (an EOA's own). */
+const contractCode = (code) => typeof code === "string" && code !== "0x" && code.length > 2 && !code.toLowerCase().startsWith("0xef0100");
 
 /** The EIP-712 types of a Relay v1 order, as Relay's settlement SDK hashes it into the id its deposit carries
  *  (relayprotocol/relay-settlement, packages/sdk/src/order, `getOrderId`). */
@@ -561,10 +612,12 @@ function relayOrder(o, id, want, n) {
   if (input.payment.chainId !== want.from.chain || !same(input.payment.currency, want.from.address) || input.payment.amount !== want.amount) stop("Relay's order takes another chain, token or amount than the deposit");
   // where it refunds: only you, in what you sent or what you asked for, and at least once in what you sent where you sent it
   // (29 Nov 2026: an order with no refunds passed, and the line said "refunds only to your wallet"). Relay writes each
-  // refund's minimumAmount as 0 (every quote on 29 Nov 2026), so it can't be held to more
+  // refund's minimumAmount as 0 (every quote on 29 Nov 2026), so it can't be held to more. On the other chain also in what
+  // you sent, there (1.6.0: between Base and Ethereum Relay refunds ETH for ETH and USDC for USDC where it pays)
   for (const x of input.refunds) {
     if (!same(x.recipient, want.me)) stop(`Relay's order refunds ${x.recipient}, not your wallet`);
-    const ok = (x.chainId === want.from.chain && same(x.currency, want.from.address)) || (x.chainId === want.to.chain && same(x.currency, want.to.address));
+    const ok = (x.chainId === want.from.chain && same(x.currency, want.from.address))
+      || (x.chainId === want.to.chain && (same(x.currency, want.to.address) || (!!want.sentThere && same(x.currency, want.sentThere))));
     if (!ok) stop(`Relay's order refunds in ${x.currency} on ${clean(x.chainId, 20)}, not in what you sent or asked for`);
   }
   if (!input.refunds.some((x) => x.chainId === want.from.chain && same(x.currency, want.from.address))) stop("Relay's order has no refund to your wallet in what you sent: if nobody fills it, nothing comes back");
@@ -694,20 +747,31 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     if (action && asked && action !== asked) stop(`the request body asks for ${an(asked)}, not ${an(action)}`);
     if (request.wallet !== undefined && !same(request.wallet, me)) stop("the request names another wallet");
     if (request.skill !== undefined && request.skill !== VERSION) stop(`the request names skill ${String(request.skill).slice(0, 20)}, and this file is ${VERSION}`);
-    if (NEEDS_SKILL.has(kind) && request.skill !== VERSION) stop(`send "skill": "${VERSION}" with the request: without it the API answers as skill 1.2.0, through a router this file does not pin`);
+    if (NEEDS_SKILL.has(kind) && request.skill !== VERSION) stop(`send "skill": "${VERSION}" with the request: this file checks ${VERSION}'s plans, and the API plans its latest version without one`);
+    // Ethereum and BNB Chain (1.6.0): money only bridges there
+    const outerSide = [request.from?.chain, request.to?.chain].some((x) => x === "ethereum" || x === "bnb");
+    if (outerSide && kind !== "bridge") stop("nothing swaps on Ethereum or BNB Chain here: money only bridges there, with Base or Robinhood Chain");
+    if (outerSide && request.skill !== VERSION) stop(`send "skill": "${VERSION}" with the request: this file checks ${VERSION}'s bridges with Ethereum and BNB Chain`);
     if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps) || plan.steps.length === 0) stop("the plan has no steps");
     if (plan.action !== kind) stop(`you asked for ${an(kind)} and the plan is ${an(clean(plan.action, 40))}`);
     // a launch's chain is the prize's; every other vault action names its own (never the plan's word)
     const chainName = kind === "swap" || kind === "bridge" ? request.from?.chain : kind.startsWith("gift") || kind === "basket_buy" ? "base"
       : kind === "campaign_launch" ? request.prize?.chain : kind === BASKET_CREATE ? "base" : request.chain;
     const chainId = CHAIN_ID[chainName];
-    if (!chainId) stop("the request names no chain (base or robinhood)");
+    if (!chainId || (OUTER_IDS.has(chainId) && kind !== "bridge")) stop("the request names no chain (base or robinhood; ethereum or bnb for a bridge's side)");
     if (plan.validUntil !== undefined && !(typeof plan.validUntil === "number" && Number.isSafeInteger(plan.validUntil))) stop("the plan's validUntil is not unix seconds");
     if (plan.validUntil !== undefined && !(plan.validUntil > now)) stop("the plan is past its validUntil: build it again");
     if (plan.validUntil !== undefined && plan.validUntil > now + 2 * 3_600) stop("the plan's validUntil is hours away: no plan lasts that long");
     if (plan.summary?.fee?.to !== undefined && !same(plan.summary.fee.to, FEE_WALLET)) stop(`the summary's fee goes to ${clean(plan.summary.fee.to, 42)}, not the fee wallet`);
-    const pub = clients?.[chainId];
-    if (READS_CHAIN.has(kind) && !pub) stop(`${an(kind)} is checked against the chain: run with chain reads (drop --offline)`);
+    const pub = clients?.[chainId] ?? (chainId === 1 ? clients?.mainnet : undefined);
+    if (READS_CHAIN.has(kind) && !pub) {
+      // a bridge leaving Ethereum or BNB Chain is read there: with no client of yours for it, nothing on that chain is checked
+      if (OUTER_IDS.has(chainId)) {
+        out.unchecked.push(`every step: they are on ${CHAIN_NAME[chainId]} and no ${CHAIN_NAME[chainId]} client was given (${RPC_ENV[chainId]}, clients[${chainId}])`);
+        stop(`a bridge from ${CHAIN_NAME[chainId]} is checked on ${CHAIN_NAME[chainId]}: give ${RPC_ENV[chainId]} (clients[${chainId}] from JavaScript)`);
+      }
+      stop(`${an(kind)} is checked against the chain: run with chain reads (drop --offline)`);
+    }
     const c = { kind, me, plan, request, chainId, pub, clients: clients ?? {}, now, linkKeyAddress, managerPays: managerPays === true, maxBoxUsd, out, review: out.review, lines: out.lines, unchecked: out.unchecked, words: wordsFor(pub, chainId) };
     c.steps = plan.steps.map((s, i) => decodeStep(s, i, chainId));
     await CHECKS[kind](c);
@@ -841,12 +905,21 @@ const CHECKS = {
 
   async bridge(c) {
     const r = c.request;
-    const from = await tokenOf(c, r.from.token, null, "from");
-    if (from.kind === "stock") stop("a bridge moves USDC, USDG or ETH");
+    const outer = OUTER_IDS.has(c.chainId);
+    const from = outer ? outerMoneyOf(c.chainId, r.from.token, "from") : await tokenOf(c, r.from.token, null, "from");
+    if (from.kind === "stock") stop("a bridge moves USDC, USDG or ETH (on Ethereum also USDT, on BNB Chain USDT)");
     const to = bridgeTo(r, c.chainId);
     const amount = units(r.amount, from.decimals, "request.amount");
     if (amount === 0n) stop("request.amount is 0");
     if (c.plan.validUntil === undefined) stop("a bridge plan has a validUntil");
+    // never from a contract wallet (1.6.0 here; the API refused one before): what Relay pays on the other chain goes to the
+    // same address, which only a plain key holds on both. Read where the money leaves and where it lands when you gave a client
+    const toId = CHAIN_ID[to.chain];
+    const toPub = c.clients[toId] ?? (toId === 1 ? c.clients.mainnet : undefined);
+    const [code, toCode] = await Promise.all([c.pub.getCode({ address: c.me }), toPub ? toPub.getCode({ address: c.me }) : Promise.resolve(undefined)]);
+    if (contractCode(code)) stop(`your wallet is a contract on ${CHAIN_NAME[c.chainId]}: bridging needs a regular wallet, as a smart wallet's address on one chain is not its own on the other`);
+    if (contractCode(toCode)) stop(`your wallet's address is a contract on ${CHAIN_NAME[toId]}: what the bridge pays there would be stuck`);
+    if (!toPub) c.unchecked.push(`whether your address is a contract on ${CHAIN_NAME[toId]}: no ${CHAIN_NAME[toId]} client was given (${RPC_ENV[toId]})`);
     const last = c.steps.at(-1);
     let id;
     if (from.kind === "eth") {
@@ -856,15 +929,22 @@ const CHECKS = {
       if (last.value !== amount) stop(`${last.n} deposits ${formatUnits(last.value, 18)} ETH, not the ${r.amount} asked`);
       id = last.args[1];
     } else {
-      steps(c, 1, 2);
+      // Ethereum's USDT: its approval set to 0 first when one is left (it refuses a new amount over one that isn't 0)
+      const usdt = c.chainId === 1 && same(from.address, ETH_USDT);
+      steps(c, 1, usdt ? 3 : 2);
       call(last, ["relayDepository"], ["depositErc20"], `a Relay deposit of ${from.symbol}`);
       noEth(last);
       const [depositor, token, amt] = last.args;
       if (!same(depositor, c.me)) stop(`${last.n} deposits for ${depositor}, not your wallet`);
       if (!same(token, from.address) || amt !== amount) stop(`${last.n} deposits other than the ${r.amount} ${from.symbol} asked`);
-      if (c.steps.length === 2) {
-        approval(c.steps[0], from.address, "relayDepository", amount);
-        c.lines.push(`${c.steps[0].n}: approve exactly ${await c.words(from.address, amount)} for Relay's depository`);
+      if (c.steps.length === 3) {
+        approval(c.steps[0], from.address, "relayDepository", 0n);
+        c.lines.push(`${c.steps[0].n}: set USDT's approval for Relay's depository to 0 (Ethereum's USDT takes a new amount only from 0)`);
+      }
+      if (c.steps.length >= 2) {
+        const a = c.steps.at(-2);
+        approval(a, from.address, "relayDepository", amount);
+        c.lines.push(`${a.n}: approve exactly ${await c.words(from.address, amount)} for Relay's depository`);
       }
       id = last.args[3];
     }
@@ -883,16 +963,20 @@ const CHECKS = {
       fair = from.kind === "eth" ? amount : (amount * 10n ** BigInt(to.decimals)) / 10n ** BigInt(from.decimals);
       how = from.kind === "eth" ? "ETH for ETH" : "a dollar for a dollar";
     } else {
-      const eth8 = await bridgeEthPrice(c);
-      fair = from.kind === "eth" ? (amount * eth8) / 10n ** 20n : (amount * 10n ** 20n) / eth8;
-      how = `ETH at $${formatUnits(eth8, 8)}, Chainlink's price on ${CHAIN_NAME[c.chainId]}`;
+      const { eth8, on } = await bridgeEthPrice(c);
+      // ETH at 8-decimal dollars into the dollar's own decimals and back (BNB Chain's USDT has 18)
+      fair = from.kind === "eth" ? (amount * eth8 * 10n ** BigInt(to.decimals)) / 10n ** 26n : (amount * 10n ** 26n) / (eth8 * 10n ** BigInt(from.decimals));
+      how = `ETH at $${formatUnits(eth8, 8)}, Chainlink's price on ${on}`;
     }
     const short = priced ? BRIDGE_MAX_SHORT_ETH_BPS : BRIDGE_MAX_SHORT_BPS;
     const floor = (fair * (10_000n - short)) / 10_000n;
     const limit = `${how}, ${Number(short) / 100}% at most under it`;
-    const { min: paid } = relayOrder(c.plan.summary?.route?.order, id, { me: c.me, from: { chain: r.from.chain, address: from.address, decimals: from.decimals, symbol: from.symbol }, to, amount, min, floor, fair: limit }, last.n);
+    // what you sent, as the same money on the chain it goes to (ETH for ETH, USDC for USDC): Relay may refund it there
+    const sentThere = from.kind === "eth" ? (toId === 56 ? null : zeroAddress) : (MONEY[toId]?.symbol === from.symbol ? MONEY[toId].address : OUTER_MONEY[toId]?.[from.symbol]?.address) ?? null;
+    const { min: paid } = relayOrder(c.plan.summary?.route?.order, id, { me: c.me, from: { chain: r.from.chain, address: from.address, decimals: from.decimals, symbol: from.symbol }, to, amount, min, floor, fair: limit, sentThere }, last.n);
     c.out.expect = { spend: [{ token: from.address, amount }], gain: [] };
-    c.lines.push(`${last.n}: deposit ${await c.words(from.address, amount)} with Relay for its order ${id}: at least ${formatUnits(paid, to.decimals)} ${to.symbol} to your wallet on ${CHAIN_NAME[CHAIN_ID[to.chain]]} (${limit}), Relay's own solver, no fee but ours, a refund to your wallet if nobody fills it`);
+    c.lines.push(`${last.n}: deposit ${await c.words(from.address, amount)} with Relay on ${CHAIN_NAME[c.chainId]} for its order ${id}: at least ${formatUnits(paid, to.decimals)} ${to.symbol} to your wallet on ${CHAIN_NAME[CHAIN_ID[to.chain]]} (${limit}), Relay's own solver, no fee but ours, a refund to your wallet if nobody fills it`);
+    if (outer) c.lines.push(`the network fee on ${CHAIN_NAME[c.chainId]} is your wallet's own, in ${c.chainId === 56 ? "BNB" : "ETH"}`);
     c.unchecked.push("a refund's least amount: Relay's orders write it as 0, and Relay's solver refunds what it does not fill");
   },
 
@@ -1444,16 +1528,22 @@ async function ethPrice(c) {
 }
 
 /** ETH's price for a bridge between ETH and money, on the chain it leaves: Base's Chainlink feed (an hour old at most), or
- *  on Robinhood Chain the feed the boxes there price ETH by, as the API reads it (25 hours old at most, as they take it). */
+ *  on Robinhood Chain the feed the boxes there price ETH by, as the API reads it (25 hours old at most, as they take it).
+ *  Leaving Ethereum or BNB Chain (1.6.0): Base's feed on your Base client - one ETH, one price. */
 async function bridgeEthPrice(c) {
-  if (c.chainId === 8453) return ethPrice(c);
+  if (c.chainId === 8453) return { eth8: await ethPrice(c), on: "Base" };
+  if (OUTER_IDS.has(c.chainId)) {
+    const b = c.clients[8453];
+    if (!b) stop("ETH's price for this bridge is read on Base: give a Base client (BASE_RPC_URL, clients[8453])");
+    return { eth8: await ethPrice({ ...c, pub: b }), on: "Base" };
+  }
   const { ethUsdFeed } = await c.pub.readContract({ address: PINNED[4663].normalBox, abi: rhParamsAbi, functionName: "params" });
   const [[, answer, , updatedAt], head] = await Promise.all([
     c.pub.readContract({ address: ethUsdFeed, abi: feedAbi, functionName: "latestRoundData" }),
     c.pub.getBlock(),
   ]);
   if (!(answer > 0n) || Number(head.timestamp) - Number(updatedAt) > 25 * 3_600) stop("ETH's Chainlink price on Robinhood Chain is missing or too old, so the bridge's payout can't be checked now: try later");
-  return answer;
+  return { eth8: answer, on: "Robinhood Chain" };
 }
 
 /** Text from the API in a line this file prints: the characters a name may hold, at most `max` of them. */
@@ -1856,16 +1946,20 @@ const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11";
 const ETHER = { name: "Ether", symbol: "ETH", decimals: 18 };
 const BASE_CHAIN = { id: 8453, name: "Base", nativeCurrency: ETHER, blockTime: 200, rpcUrls: { default: { http: ["https://mainnet.base.org"] } }, contracts: { multicall3: { address: MULTICALL3, blockCreated: 5022 } } };
 const ROBINHOOD_CHAIN = { id: 4663, name: "Robinhood Chain", nativeCurrency: ETHER, blockTime: 100, rpcUrls: { default: { http: ["https://rpc.mainnet.chain.robinhood.com"] } }, contracts: { multicall3: { address: MULTICALL3 } } };
-// Ethereum, only to resolve .eth names: ENS's universal resolver as viem's own mainnet names it
+// Ethereum: a bridge's steps there (1.6.0) and .eth names (ENS's universal resolver as viem's own mainnet names it)
 const ETHEREUM = { id: 1, name: "Ethereum", nativeCurrency: ETHER, rpcUrls: { default: { http: [] } }, contracts: { multicall3: { address: MULTICALL3 }, ensUniversalResolver: { address: "0xeeeeeeee14d718c2b47d9923deab1335e144eeee" } } };
+// BNB Chain: a bridge's steps there (1.6.0)
+const BNB_CHAIN = { id: 56, name: "BNB Chain", nativeCurrency: { name: "BNB", symbol: "BNB", decimals: 18 }, rpcUrls: { default: { http: [] } }, contracts: { multicall3: { address: MULTICALL3 } } };
 
-/** viem public clients for both chains: BASE_RPC_URL and ROBINHOOD_RPC_URL, else each chain's public RPC; Ethereum's
- *  only with MAINNET_RPC_URL (a .eth name is then resolved here, else left to your own look). */
+/** viem public clients: Base's and Robinhood Chain's through BASE_RPC_URL and ROBINHOOD_RPC_URL, else each chain's public
+ *  RPC; Ethereum's only with MAINNET_RPC_URL (a bridge from Ethereum, a .eth name) and BNB Chain's only with BNB_RPC_URL (a
+ *  bridge from BNB Chain): without one, a bridge leaving that chain stops and a name is left to your own look. */
 export function defaultClients() {
   return {
     8453: createPublicClient({ chain: BASE_CHAIN, transport: http(process.env.BASE_RPC_URL) }),
     4663: createPublicClient({ chain: ROBINHOOD_CHAIN, transport: http(process.env.ROBINHOOD_RPC_URL) }),
     ...(process.env.MAINNET_RPC_URL ? { 1: createPublicClient({ chain: ETHEREUM, transport: http(process.env.MAINNET_RPC_URL) }) } : {}),
+    ...(process.env.BNB_RPC_URL ? { 56: createPublicClient({ chain: BNB_CHAIN, transport: http(process.env.BNB_RPC_URL) }) } : {}),
   };
 }
 

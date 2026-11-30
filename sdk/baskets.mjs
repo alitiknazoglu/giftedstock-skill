@@ -6,7 +6,7 @@
 // A new basket is made by Gifted Stock: making one reserves its code and record there, so basketCreatePlan asks
 // POST /api/agent/v1/tx/basket/create with your agent token and returns that plan as it comes.
 import { erc20Abi, getAddress, keccak256, toBytes, zeroAddress } from "viem";
-import { SDK_VERSION, addressOf, amountOf, api as askApi, clientFor, intOf, noKeys, refuse, simFailure, step, units } from "./core.mjs";
+import { addressOf, amountOf, checkSkill, api as askApi, clientFor, intOf, noKeys, refuse, simFailure, step, units } from "./core.mjs";
 import {
   GIFTS_V2, TOTAL_FEE_BPS, USDC, appSlot, buyable, feeSummary, giftCalls, gifts, heldShown, iso, itemOut, needs, noteHash,
   PriceMoved, priceOf, quoteRefusal, readMarket, refuseClearlyShort, short, simulated, tokenOf, unitsOfUsd, usdSum,
@@ -27,13 +27,6 @@ function codeIn(v) {
   const code = BASKET_CODE.test(s) ? s : /^https:\/\/(www\.)?giftedstock\.com\/basket\/([a-z0-9]{5})\/?(?:[?#].*)?$/.exec(s)?.[2];
   if (!code || !BASKET_CODE.test(code)) throw refuse("bad_basket", "basket must be a basket's code (5 letters and digits, like a1b2c) or its link https://www.giftedstock.com/basket/<code>");
   return code;
-}
-
-/** A skill of 1.3.0 or later: a basket needs router v2. */
-function skillIn(v) {
-  const m = typeof v === "string" ? /^1\.(\d{1,3})\.(\d{1,3})$/.exec(v.trim()) : null;
-  if (v !== undefined && v !== null && v !== "" && !m) throw refuse("bad_skill", `skill must be the version of the skill you follow, like "${SDK_VERSION}"`);
-  if (!m || Number(m[1]) < 3) throw refuse("needs_skill", `buying a basket needs skill ${SDK_VERSION}: install it, then send "skill": "${SDK_VERSION}" with the request`);
 }
 
 /** Each stock's part of a box at the market's prices, raised to its minimum when close to it. */
@@ -76,7 +69,8 @@ export async function basketBuyPlan(clients, body, { api = SITE } = {}) {
   for (const k of Object.keys(body)) {
     if (!FIELDS.has(k)) throw refuse("unknown_field", `"${k.slice(0, 40)}" is not a field here: the boxes always go to wallet, and the fee and the router are the site's own`);
   }
-  skillIn(body.skill);
+  // skill 1.6.0 or none, as the API since 1 Dec 2026: an older one is skill_too_old
+  checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const wallet = addressOf(body.wallet, "wallet");
   if (wallet === zeroAddress) throw refuse("bad_address", "wallet must be the agent's own address");

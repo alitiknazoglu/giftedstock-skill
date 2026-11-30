@@ -10,8 +10,9 @@ import { BUILDER_SUFFIX, VERSION } from "../verify.mjs";
 
 /** The skill version these plans are built for: the same as verify.mjs's. */
 export const SDK_VERSION = VERSION;
-export const CHAIN_ID = { base: 8453, robinhood: 4663 };
-export const CHAIN_NAME = { base: "Base", robinhood: "Robinhood Chain" };
+// Ethereum and BNB Chain (skill 1.6.0): a bridge's steps only, Relay's own chain names
+export const CHAIN_ID = { base: 8453, robinhood: 4663, ethereum: 1, bnb: 56 };
+export const CHAIN_NAME = { base: "Base", robinhood: "Robinhood Chain", ethereum: "Ethereum", bnb: "BNB Chain" };
 
 /** A refusal: `code` for your code (the agent API's own codes), `message` for your user. */
 export class GiftedStockError extends Error {
@@ -46,6 +47,34 @@ export function units(n, decimals) {
   const whole = s.slice(0, s.length - decimals);
   const frac = s.slice(s.length - decimals).replace(/0+$/, "");
   return `${neg ? "-" : ""}${whole}${frac ? `.${frac}` : ""}`;
+}
+
+/** The public skill repo, each version tagged: where an agent on an older version updates. */
+const SKILL_REPO = "https://github.com/alitiknazoglu/giftedstock-skill";
+
+/**
+ * A request's `skill`, as the agent API checks it since 1 Dec 2026 (its lib/agent/core.ts `checkSkill`): left out it is
+ * this version; an older one (1.0.0 to 1.5.x) is refused with `skill_too_old`, as only this version is served; a version
+ * never published or a malformed one with `bad_skill`.
+ */
+export function checkSkill(v) {
+  if (v === undefined || v === null || v === "") return;
+  const s = typeof v === "string" ? v.trim() : "";
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) throw refuse("bad_skill", `skill must be the version of the skill you follow: "${SDK_VERSION}"`);
+  if (s === SDK_VERSION) return;
+  const [maj, min, patch] = SDK_VERSION.split(".").map(Number);
+  const [a, b, c] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (a === maj && (b < min || (b === min && c < patch))) {
+    throw refuse("skill_too_old", `skill ${s} is no longer served: only ${SDK_VERSION} is. Update the skill (git clone --branch v${SDK_VERSION} --depth 1 ${SKILL_REPO}) and send "skill": "${SDK_VERSION}"`);
+  }
+  throw refuse("bad_skill", `unknown skill version "${s.slice(0, 20)}": the one served is "${SDK_VERSION}"`);
+}
+
+/** A swap's or bridge's chain: "base", "robinhood", "ethereum" or "bnb", with the API's one refusal ("bsc" is told "bnb"). */
+export function bridgeChainOf(v, field = "chain") {
+  if (v === "base" || v === "robinhood" || v === "ethereum" || v === "bnb") return v;
+  throw refuse("bad_chain", `${field} must be "base", "robinhood", "ethereum" or "bnb" (BNB Chain is "bnb", Ethereum "ethereum")`);
 }
 
 /** "base" or "robinhood". */
@@ -182,7 +211,8 @@ const withMulticall = new WeakMap();
  * (a chain written by hand, viem's own definitions all do) gets it here, so its multicalls work (29 Nov 2026: they threw).
  */
 export function clientFor(clients, chain) {
-  const c = clients?.[chain] ?? clients?.[CHAIN_ID[chain]];
+  // Ethereum's client may be the one given as `mainnet` (for names)
+  const c = clients?.[chain] ?? clients?.[CHAIN_ID[chain]] ?? (chain === "ethereum" ? clients?.mainnet : undefined);
   if (!c) throw refuse("no_client", `give a viem public client for ${CHAIN_NAME[chain]} (your own RPC)`);
   if (c.chain?.contracts?.multicall3?.address || typeof c.multicall !== "function") return c;
   if (!withMulticall.has(c)) withMulticall.set(c, { ...c, multicall: (args) => c.multicall({ multicallAddress: MULTICALL3, ...args }) });

@@ -26,13 +26,20 @@ const ACTION_OF = { buy: "buy", open: "open", send: "send", settle: "settle" };
 const VAULT_ACTION_OF = { create: "partner_create", withdraw: "pool_withdraw", manager: "partner_manager", launch: "campaign_launch", raise: "campaign_raise", cancel: "campaign_cancel", claim: "campaign_claim" };
 
 /**
- * `clients`: viem public clients by chain - `base`, `robinhood` (either may be left out if you never use that chain) and
- * `mainnet` (only to resolve ENS names and basenames in a send). `api`: Gifted Stock's site, for the parts only it holds.
+ * `clients`: viem public clients by chain - `base`, `robinhood` (either may be left out if you never use that chain),
+ * `ethereum` and `bnb` (skill 1.6.0: a bridge from or to Ethereum or BNB Chain; leave them out if you never bridge there)
+ * and `mainnet` (to resolve ENS names and basenames in a send; an `ethereum` client doubles as it and it as `ethereum`).
+ * `api`: Gifted Stock's site, for the parts only it holds.
  */
-export function createGiftedStock({ base, robinhood, mainnet, api = "https://www.giftedstock.com", verify = true } = {}) {
-  const clients = { base, robinhood, mainnet };
-  // Ethereum's client too, so verify.mjs resolves a .eth name in a send or a gift on your own RPC (29 Nov 2026)
-  const verifyClients = { ...(base ? { [CHAIN_ID.base]: base } : {}), ...(robinhood ? { [CHAIN_ID.robinhood]: robinhood } : {}), ...(mainnet ? { 1: mainnet } : {}) };
+export function createGiftedStock({ base, robinhood, ethereum, bnb, mainnet, api = "https://www.giftedstock.com", verify = true } = {}) {
+  const eth = ethereum ?? mainnet;
+  const clients = { base, robinhood, ethereum: eth, bnb, mainnet: mainnet ?? ethereum };
+  // Ethereum's client too, so verify.mjs resolves a .eth name in a send or a gift on your own RPC (29 Nov 2026) and checks a
+  // bridge from Ethereum; BNB Chain's for a bridge from it (1.6.0)
+  const verifyClients = {
+    ...(base ? { [CHAIN_ID.base]: base } : {}), ...(robinhood ? { [CHAIN_ID.robinhood]: robinhood } : {}),
+    ...(eth ? { 1: eth } : {}), ...(bnb ? { 56: bnb } : {}),
+  };
 
   /** A plan built by `build`, then held by verify.mjs against `request` on your clients. */
   const checked = async (action, request, build, { managerPays = false, linkKeyAddress, maxBoxUsd } = {}) => {
@@ -65,9 +72,11 @@ export function createGiftedStock({ base, robinhood, mainnet, api = "https://www
     boxStatus: (chain, box, id) => boxes.boxStatus(clients, chain, box, id),
 
     // ── swaps and bridges (swap.mjs: fully on your RPC; Relay's own API for a bridge's route) ──
-    /** Swap on one chain or bridge between them: `{ wallet, from: { chain, token }, to: { chain, token }, amount }`. */
+    /** Swap on one chain or bridge between them: `{ wallet, from: { chain, token }, to: { chain, token }, amount }`; a bridge's
+     *  chains base, robinhood, ethereum or bnb (never ethereum with bnb). */
     swap: (r) => checked(r?.from?.chain && r?.to?.chain && r.from.chain !== r.to.chain ? "bridge" : "swap", r, (q) => swaps.swapPlan(clients, q)),
-    /** What an amount gets now, with no wallet: `{ chain, sell, buy, amount }`. No steps, nothing to verify. */
+    /** What an amount gets now, with no wallet: `{ chain, sell, buy, amount, toChain? }` (`toChain`: a bridge's). No steps,
+     *  nothing to verify. */
     quote: (q) => swaps.quotePlan(clients, q),
 
     // ── gift boxes and baskets (gifts.mjs, baskets.mjs: chain parts on your RPC; a note's text, a wallet list, a basket's

@@ -20,11 +20,13 @@
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs basket/create '{"name":"AI LEADERS","items":[{"token":"0x…","usd":"0.90"},{"token":"0x…","usd":"0.10"}],"payWith":"USDC"}'
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs campaign '{"action":"claim","code":"a1b2c","chain":"base","campaignId":"7"}'
  *
- * Actions: buy, open, send, settle, swap, gift, basket, gift/open, gift/take-back, claim; 1.5.0: login, logout, partner,
- * campaign, upload, call, join, basket/create; 1.5.2: gift/top-up ('{"batchId":12,"boxes":10,"payWith":"USDC"}'). After a buy, a gift, a basket or a claim it prints the ids of the boxes made. `wallet` is filled in from the
+ * Actions: buy, open, send, settle, swap, gift, basket, gift/open, gift/take-back, claim, gift/top-up
+ * ('{"batchId":12,"boxes":10,"payWith":"USDC"}'); for partners and campaigns: login, logout, partner, campaign, upload,
+ * call, join, basket/create. After a buy, a gift, a basket or a claim it prints the ids of the boxes made. `wallet` is filled in from the
  * key, and `skill` with this repo's version (SKILL.md rule 12). Add --yes to send without asking (only where your human
  * said so). Add --manager-pays to launch or raise for a partner your wallet only manages, paying from it (only where your
- * human said yes: its owner can cancel and take those boxes back). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs;
+ * human said yes: its owner can cancel and take those boxes back). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs,
+ * MAINNET_RPC_URL and BNB_RPC_URL Ethereum's and BNB Chain's for a bridge from there (for example '{"from":{"chain":"bnb","token":"USDT"},"to":{"chain":"base","token":"USDC"},"amount":"20"}');
  * GIFTEDSTOCK_API another site to ask (an origin such as http://localhost:3000, for testing: the checks stay the same).
  *
  * The key never leaves this process: requests carry addresses and signatures only. A gift link's key is made here,
@@ -38,7 +40,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { createPublicClient, createWalletClient, formatUnits, getAddress, http, parseAbi, parseEventLogs, zeroAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { base, robinhood } from "viem/chains";
+import { base, bsc, mainnet, robinhood } from "viem/chains";
 import { PINNED, VERSION, verifyPlan } from "../verify.mjs";
 
 // another site to ask, for testing (GIFTEDSTOCK_API=http://localhost:3000): an origin only; verify.mjs pins the same contracts
@@ -84,14 +86,14 @@ const ACTIONS = {
   swap: { path: "tx/swap", plan: "swap" },
   gift: { path: "tx/gift", plan: "gift_create" },
   basket: { path: "tx/basket", plan: "basket_buy" },
-  // 1.5.0: a new basket and its first box (it goes live when that box lands)
+  // a new basket and its first box (it goes live when that box lands)
   "basket/create": { path: "tx/basket/create", plan: "basket_create" },
   "gift/open": { path: "tx/gift/open", plan: "gift_open", gains: true },
   "gift/take-back": { path: "tx/gift/take-back", plan: "gift_take_back", gains: true },
-  // 1.5.2: more boxes on your own gift link, bought as at create
+  // more boxes on your own gift link, bought as at create
   "gift/top-up": { path: "tx/gift/top-up", plan: "gift_top_up" },
   claim: { path: "tx/gift/claim", plan: "gift_claim", gains: true },
-  // 1.5.0: partners and campaigns. The plan is the body's own `action` (verify.mjs reads it from the request)
+  // partners and campaigns. The plan is the body's own `action` (verify.mjs reads it from the request)
   partner: { path: "tx/partner", plan: null },
   campaign: { path: "tx/campaign", plan: null },
   // the agent token, and the site's partner routes with it (no plan: nothing is sent on a chain)
@@ -114,7 +116,15 @@ const giftLog = (receipt, topic0, index) => {
 const CHAINS = {
   8453: { chain: base, rpc: process.env.BASE_RPC_URL },
   4663: { chain: robinhood, rpc: process.env.ROBINHOOD_RPC_URL },
+  // a bridge from Ethereum or BNB Chain is checked, run ahead and sent there - only with your own RPC for it, as
+  // verify.mjs defaultClients builds them: never viem's default public RPC for those chains (security review, 1 Dec 2026).
+  // Without one, verify.mjs stops a bridge from that chain
+  ...(process.env.MAINNET_RPC_URL ? { 1: { chain: mainnet, rpc: process.env.MAINNET_RPC_URL } } : {}),
+  ...(process.env.BNB_RPC_URL ? { 56: { chain: bsc, rpc: process.env.BNB_RPC_URL } } : {}),
 };
+/** The chain's clients, or a stop naming the RPC to set (MAINNET_RPC_URL, BNB_RPC_URL). */
+const clientsOn = (id) => clients[id] ?? fail(`no client for ${CHAIN_WORD[id] ?? `chain ${id}`}: set ${id === 1 ? "MAINNET_RPC_URL" : id === 56 ? "BNB_RPC_URL" : "its RPC URL"}`);
+const CHAIN_WORD = { 8453: "Base", 4663: "Robinhood Chain", 1: "Ethereum", 56: "BNB Chain" };
 
 function fail(message) {
   console.error(`stopped: ${message}`);
@@ -125,7 +135,7 @@ const [, , action, input, ...rest] = process.argv;
 const flags = [input, ...rest].filter((a) => a?.startsWith("--"));
 const yes = flags.includes("--yes");
 const bankr = flags.includes("--bankr");
-// 1.5.1: your human said yes to paying for a launch or a raise of a partner your wallet only manages (verify.mjs)
+// your human said yes to paying for a launch or a raise of a partner your wallet only manages (verify.mjs)
 const managerPays = flags.includes("--manager-pays");
 if (!(action in ACTIONS) || (!NO_INPUT.has(action) && (!input || input.startsWith("--")))) {
   fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|gift/top-up|partner|campaign|call|upload> '<json body>' [--yes] [--bankr] [--manager-pays], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr], or node examples/giftedstock.mjs login|logout [--bankr]");
@@ -161,7 +171,7 @@ const clients = Object.fromEntries(Object.entries(CHAINS).map(([id, c]) => [id, 
   wallet: account ? createWalletClient({ account, chain: c.chain, transport: http(c.rpc) }) : null,
 }]));
 
-// ── the agent token (1.5.0) ─────────────────────────────────────────────────────────────────────────────────
+// ── the agent token ─────────────────────────────────────────────────────────────────────────────────────────
 /** Where `login` keeps the wallet's agent token (readable by you only); GS_AGENT_TOKEN wins over it. */
 const tokenFile = () => `giftedstock-agent-${address}.token`;
 function partnerToken() {
@@ -247,7 +257,7 @@ async function check(plan, request, ctx) {
 
 /** The whole plan run on its chain without sending it (eth_simulateV1): what leaves and reaches the wallet. */
 async function dryRun(plan) {
-  const { pub } = clients[plan.steps[0].chainId];
+  const { pub } = clientsOn(plan.steps[0].chainId);
   const calls = plan.steps.map((s) => ({ to: s.to, data: s.data, value: BigInt(s.value) }));
   let sim;
   try {
@@ -287,7 +297,7 @@ const changeText = (c) => `${c.value.diff > 0n ? "+" : ""}${formatUnits(c.value.
 
 async function confirm(plan, { lines, expect }, changes, request) {
   const chainId = plan.steps[0].chainId;
-  console.log(`\n${action} on ${chainId === 8453 ? "Base" : "Robinhood Chain"} from ${me()}${bankr ? " (a Bankr wallet)" : ""}`);
+  console.log(`\n${action} on ${CHAIN_WORD[chainId] ?? chainId} from ${me()}${bankr ? " (a Bankr wallet)" : ""}`);
   lines.forEach((l) => console.log(`  ${l}`));
   if (changes) {
     console.log(`the wallet, after all steps: ${changes.map(changeText).join(", ") || "no token changes"} (plus gas)`);
@@ -357,7 +367,7 @@ async function send(plan) {
   const receipts = [];
   for (const [i, s] of plan.steps.entries()) {
     if (plan.validUntil && Date.now() / 1000 > plan.validUntil) fail("the plan is past validUntil: build it again");
-    const { pub, wallet } = clients[s.chainId];
+    const { pub, wallet } = clientsOn(s.chainId);
     const tx = { account: account ?? me(), to: s.to, data: s.data, value: BigInt(s.value) };
     const gas = await estimate(pub, tx, i);
     const hash = bankr ? await bankrSubmit(s, i, plan.steps.length, (gas * 3n) / 2n) : await wallet.sendTransaction({ ...tx, gas: (gas * 3n) / 2n });

@@ -207,4 +207,12 @@ export const BRIDGE_TOKENS = [
   { chain: "base", symbol: "ETH", address: ZERO, decimals: 18 },
   { chain: "robinhood", symbol: "USDG", address: RH_USDG, decimals: 6 },
   { chain: "robinhood", symbol: "ETH", address: ZERO, decimals: 18 },
+  // skill 1.6.0: Ethereum's ETH, USDC and USDT, BNB Chain's USDT (18 decimals there)
+  { chain: "ethereum", symbol: "ETH", address: ZERO, decimals: 18 },
+  { chain: "ethereum", symbol: "USDC", address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", decimals: 6 },
+  { chain: "ethereum", symbol: "USDT", address: "0xdAC17F958D2ee523a2206206994597C13D831ec7", decimals: 6 },
+  { chain: "bnb", symbol: "USDT", address: "0x55d398326f99059fF775485246999027B3197955", decimals: 18 },
 ];
+/** The least that bridges out of Ethereum, in dollars (skill 1.6.0): its network fee makes less pointless. */
+export const ETHEREUM_MIN_USD = 10;
+export const ETH_USDT = "0xdAC17F958D2ee523a2206206994597C13D831ec7";

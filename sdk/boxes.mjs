@@ -4,7 +4,7 @@
 import { decodeEventLog, encodePacked, erc20Abi, keccak256, parseAbi, parseAbiItem } from "viem";
 import { MONEY, PINNED } from "../verify.mjs";
 import * as D from "./data/swap.mjs";
-import { MULTICALL_BATCH, SDK_VERSION, addressOf, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
+import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
 
 const PARAMS = "(address money, address randomness, address ethUsdFeed, address treasury, address feeWallet, address module, uint16 feeBps, uint16 jackpotBps, bool mintStopped, bool paused, uint64 basePrice, uint64 openFeeUsd, uint16 currentConfigId, uint256 configCount, uint256 nextTokenId, uint256 nextBatchId, uint256 sealedCount, uint256 pendingBatches, uint256 jackpotPot, uint256 price, uint256 jackpotPrize, uint64 minVaultUsd)";
 const CARD = "(uint8 status, uint8 stockId, uint16 configId, uint64 prizeUsd, uint96 units, uint32 mintedAt, uint32 openedAt)";
@@ -70,6 +70,8 @@ const simulated = (b, wallet, functionName, args, value) =>
 function body0(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw refuse("bad_json", "the request must be an object");
   noKeys(body, "");
+  // skill 1.6.0 or none, as the API since 1 Dec 2026: an older one is skill_too_old
+  checkSkill(body.skill);
 }
 
 /** `{ wallet, chain, box, quantity, payWith }` -> buy `quantity` sealed boxes into `wallet`. */
@@ -125,10 +127,13 @@ function sealedIn(res, wallet, ids, keep = false) {
   return ids.filter((id, i) => {
     const owner = res[2 * i];
     const card = res[2 * i + 1];
-    const no = (code, message) => {
+    const no = (code, message, status) => {
       if (keep) return false;
-      throw refuse(code, message);
+      throw refuse(code, message, status);
     };
+    // a card minted once with no owner now: burned after it was opened (burnOpened), as the API answers it (verification
+    // review, 1 Dec 2026); an id never minted reads a card of zeros
+    if (owner.status !== "success" && card.status === "success" && Number(card.result.mintedAt) > 0) return no("burned", `box ${id} was burned after it was opened`, 409);
     if (owner.status !== "success" || card.status !== "success") return no("no_box", `box ${id} does not exist on this contract`);
     if (owner.result.toLowerCase() !== wallet.toLowerCase()) return no("not_owner", `box ${id} is not in this wallet`);
     if (card.result.status !== SEALED) return no("not_sealed", `box ${id} is not sealed (opening, opened or expired)`);
@@ -462,6 +467,8 @@ export async function settlePlan(clients, body) {
     b.read.readContract({ address: b.address, abi: b.abi, functionName: "ownerOf", args: [id] }).catch(() => null),
     b.read.readContract({ address: b.address, abi: b.abi, functionName: "cardOf", args: [id] }).catch(() => null),
   ]);
+  // burned after it was opened (burnOpened): its card stays, its owner is gone - as the API answers it (verification review, 1 Dec 2026)
+  if (!owner && card && Number(card.mintedAt) > 0) throw refuse("burned", `box ${id} was burned after it was opened`, 409);
   if (!owner || !card) throw refuse("no_box", `box ${id} does not exist on this contract`, 404);
   if (card.status !== OPENING) throw refuse("not_opening", `box ${id} is not opening`, 409);
   // the batch from the chain itself: the box's holder's open batches, newest first

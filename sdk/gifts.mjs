@@ -15,7 +15,7 @@
 // Not checked here: whether another gift link already uses the link key (the API checks it): make a fresh key for
 // every link, as the notes say.
 import { encodeEventTopics, erc20Abi, getAddress, isAddress, keccak256, namehash, parseAbi, parseAbiItem, recoverTypedDataAddress, toBytes, zeroAddress } from "viem";
-import { GiftedStockError, MULTICALL_BATCH, SDK_VERSION, addressOf, amountOf, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noKeys, refuse, simFailure, step, units } from "./core.mjs";
+import { GiftedStockError, MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, amountOf, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noKeys, refuse, simFailure, step, units } from "./core.mjs";
 import { cleanNote, noteHasLink, noteRefusal } from "./note.mjs";
 import {
   GATE_LIST, GATE_SIGNED, GIFTS_V2, GIFT_TOKENS, USDC, V2_MAX_DIRECT, V2_MAX_LINK, VERIFIED_RULE, appSlot, buyable,
@@ -42,14 +42,6 @@ const obj = (v, field) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw refuse("bad_request", `${field} must be an object`);
   return v;
 };
-
-/** The skill this plan is for: the SDK builds skill 1.3.0's gifts and later (router v2, the app-fee slot), never 1.2.0's. */
-function skillIn(v) {
-  if (v === undefined || v === null || v === "") return;
-  const m = typeof v === "string" ? /^1\.(\d{1,3})\.(\d{1,3})$/.exec(v.trim()) : null;
-  if (!m) throw refuse("bad_skill", `skill must be the version of the skill you follow, like "${LATEST}"`);
-  if (Number(m[1]) < 3) throw refuse("needs_skill", `the SDK builds skill ${LATEST}'s plans: send "skill": "${LATEST}"`);
-}
 
 // ── box designs ──────────────────────────────────────
 
@@ -413,7 +405,7 @@ function body0(body) {
 export async function giftPlan(clients, body, { api = SITE } = {}) {
   body0(body);
   noKeys(body, "", ["design"]);
-  skillIn(body.skill);
+  checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const owner = addressOf(body.wallet, "wallet");
   const asks = itemsIn(body.items);
@@ -606,6 +598,7 @@ async function domainOf(c) {
 export async function giftClaimPlan(clients, body, { api = SITE } = {}) {
   body0(body);
   noKeys(body, "");
+  checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const wallet = addressOf(body.wallet, "wallet");
   const batchId = BigInt(intOf(body.batchId, "batchId", 1, Number.MAX_SAFE_INTEGER));
@@ -716,6 +709,7 @@ export async function giftClaimPlan(clients, body, { api = SITE } = {}) {
 export async function giftOpenPlan(clients, body) {
   body0(body);
   noKeys(body, "");
+  checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const wallet = addressOf(body.wallet, "wallet");
   const ids = idsOf(body.ids, "ids", 200);
@@ -754,6 +748,7 @@ export async function giftOpenPlan(clients, body) {
 export async function giftTakeBackPlan(clients, body) {
   body0(body);
   noKeys(body, "");
+  checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const wallet = addressOf(body.wallet, "wallet");
   const batchId = BigInt(intOf(body.batchId, "batchId", 1, Number.MAX_SAFE_INTEGER));
@@ -784,11 +779,6 @@ const TOP_UP_FIELDS = ["wallet", "skill", "batchId", "boxes", "payWith"];
 const RECLAIMED = parseAbiItem("event Reclaimed(uint256 indexed batchId, uint32 count, address to)");
 /** A log read's piece, for an RPC that limits a getLogs range (10,000 blocks is the common limit). */
 const LOG_SPAN = 10_000n;
-/** 1.5.2 or later: 1.5.1's verify.mjs does not pin the router's topUp. */
-const atLeast152 = (v) => {
-  const m = typeof v === "string" ? /^1\.(\d{1,3})\.(\d{1,3})$/.exec(v.trim()) : null;
-  return !!m && (Number(m[1]) > 5 || (Number(m[1]) === 5 && Number(m[2]) >= 2));
-};
 
 /**
  * `{ wallet, skill, batchId, boxes, payWith }` -> its maker adds `boxes` more boxes of the link's own contents, bought
@@ -804,8 +794,8 @@ export async function giftTopUpPlan(clients, body, { api = SITE } = {}) {
   for (const k of Object.keys(body)) {
     if (!TOP_UP_FIELDS.includes(k)) throw refuse("unknown_field", `"${k.slice(0, 40)}" is not a field here: send { wallet, skill, batchId, boxes, payWith }. A top up keeps the link's own contents`);
   }
-  skillIn(body.skill);
-  if (!atLeast152(body.skill)) throw refuse("needs_skill", `topping up a gift link needs "skill": "${LATEST}" (1.5.2 or later): earlier verify.mjs files do not pin the gift router's topUp`);
+  // skill 1.6.0 or none, as the API since 1 Dec 2026: an older one is skill_too_old
+  checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const owner = addressOf(body.wallet, "wallet");
   const batchId = BigInt(intOf(body.batchId, "batchId", 1, Number.MAX_SAFE_INTEGER));
