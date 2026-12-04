@@ -149,7 +149,7 @@ function body0(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw refuse("bad_json", "the request must be an object");
   // checked before anything goes to Gifted Stock: a key sent anywhere is no longer secret
   noKeys(body, "");
-  // skill 1.6.0 or none, as the API since 1 Dec 2026 (before, none named was refused): an older one is skill_too_old
+  // this skill's version or none, as the API since 1 Dec 2026 (before, none named was refused): an older one is skill_too_old
   checkSkill(body.skill);
 }
 

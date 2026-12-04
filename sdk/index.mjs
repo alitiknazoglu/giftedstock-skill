@@ -8,9 +8,9 @@
 //   // plan.steps: unsigned transactions to send in order from `wallet`, as the agent API gives them
 //
 // Every chain read goes to the clients you pass. Each plan is checked by verify.mjs on the same clients before it is
-// returned (`verify: false` skips it). A plan that needs what only Gifted Stock keeps (a gift's note or wallet
-// list, a basket's record, a campaign's page, a claim Gifted Stock signs) asks www.giftedstock.com for just that part; the
-// module says so where it does.
+// returned (`verify: false` skips it). A plan that needs what only Gifted Stock keeps (a gift's or a mystery link's note
+// or wallet list, a basket's record, a campaign's page, a claim Gifted Stock signs) asks www.giftedstock.com for just that
+// part; the module says so where it does.
 import { verifyPlan } from "../verify.mjs";
 import { CHAIN_ID, GiftedStockError, SDK_VERSION, refuse } from "./core.mjs";
 import * as boxes from "./boxes.mjs";
@@ -18,6 +18,7 @@ import * as campaigns from "./campaigns.mjs";
 import * as swaps from "./swap.mjs";
 import * as gifts from "./gifts.mjs";
 import * as baskets from "./baskets.mjs";
+import * as mystery from "./mystery.mjs";
 
 export { GiftedStockError, SDK_VERSION };
 
@@ -49,6 +50,8 @@ export function createGiftedStock({ base, robinhood, ethereum, bnb, mainnet, api
     // client for this wallet and link (29 Nov 2026: anything with no steps went back unchecked, so an answer of any shape
     // passed as "nothing to verify")
     if (plan && plan.action === "gift_claim_sign" && action === "gift_claim" && Array.isArray(plan.steps) && plan.steps.length === 0 && plan.sign?.typedData) return plan;
+    // a mystery link's the same (1.7.0): its typed data rebuilt in mystery.mjs on your client
+    if (plan && plan.action === "mystery_claim_sign" && action === "mystery_claim" && Array.isArray(plan.steps) && plan.steps.length === 0 && plan.sign?.typedData) return plan;
     if (!verify) return plan;
     if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) throw refuse("not_a_plan", "the answer has no steps to send, so it is not a plan: nothing was checked or signed", 502);
     const r = await verifyPlan(plan, { wallet: req.wallet, request: req, action, clients: verifyClients, managerPays, linkKeyAddress, maxBoxUsd });
@@ -99,6 +102,22 @@ export function createGiftedStock({ base, robinhood, ethereum, bnb, mainnet, api
     basket: (r) => checked(undefined, r, (q) => baskets.basketBuyPlan(clients, q, { api })),
     /** Make a basket (Gifted Stock reserves it): `{ wallet, name, items, payWith }` with your agent token. */
     basketCreate: (r, { token } = {}) => checked(undefined, r, (q) => baskets.basketCreatePlan(clients, q, { api, token })),
+
+    // ── mystery links (mystery.mjs, 1.7.0: chain parts on your RPC; a note's text, a wallet list, whether a link key was
+    // used before and a verified or list link's claim approval stay with Gifted Stock) ──
+    /** Make a mystery link: `{ wallet, items: [{ ticker, usd }], prizes: "ladder" | "jackpot" | [{ usd, count }], link: { boxes,
+     *  who, list?, opensAt?, closesAt?, linkKeyAddress }, payWith, note?, design? }`. `items`: what the whole pool holds.
+     *  verify.mjs holds the plan to `linkKeyAddress` (yours), else to the one in `link`. */
+    mystery: (r, { linkKeyAddress } = {}) => checked("mystery_link_create", r, (q) => mystery.mysteryPlan(clients, q, { api }), { linkKeyAddress: linkKeyAddress ?? r?.link?.linkKeyAddress }),
+    /** Claim from a mystery link: `{ wallet, poolId }` (then sign what it asks with the link's key and call again with
+     *  `signature`); the box opens as it is claimed. */
+    mysteryClaim: (r) => checked("mystery_claim", r, (q) => mystery.mysteryClaimPlan(clients, q, { api })),
+    /** Open mystery link boxes claimed and not opened: `{ wallet, ids }`. */
+    mysteryOpen: (r) => checked("mystery_open", r, (q) => mystery.mysteryOpenPlan(clients, q)),
+    /** Take back what nobody won on your mystery link: `{ wallet, poolId }`. */
+    mysteryTakeBack: (r) => checked("mystery_take_back", r, (q) => mystery.mysteryTakeBackPlan(clients, q)),
+    /** A mystery link's public facts, read on your RPC; `claimer`: a wallet's box from it and its prize. */
+    mysteryFacts: (poolId, { claimer } = {}) => mystery.mysteryFacts(clients, poolId, { api, claimer }),
 
     // ── partners and campaigns (campaigns.mjs: Gifted Stock keeps the records; every chain part is rebuilt on your RPC) ──
     /** Sign in for the agent token: `signMessage(message)` is your wallet's personal_sign; never a key. */

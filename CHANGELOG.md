@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.7.0 - 2026-12-04
+
+- **Mystery links.** One pool of tokens behind one link, split into prizes of different sizes: each wallet that claims
+  gets one box and its prize is drawn from a drand round as it opens, then sent to it. `POST /api/agent/v1/tx/mystery`
+  makes one: `items` what the whole pool holds, in dollars (`[{ "ticker": "NVDAc", "usd": 20 }]`), `prizes` `"ladder"`,
+  `"jackpot"` or your own `[{ "usd": 10, "count": 1 }, ...]` adding up to the pool and to `link.boxes` (1 to 100,000),
+  `link` as a gift link's (`who`, `list`, `opensAt`, `closesAt`, `linkKeyAddress`) with an end date always (left out, 7
+  days; `null` or 0 is `bad_time`). The fee is 2.5% on top as a gift's plus a draw fee in USDC for each box and each
+  token, both to the fee wallet (`summary.fee.drawFee`). Its share URL is
+  `https://www.giftedstock.com/gift?pool=<poolId>#k=<link key>`, `poolId` from the router's `Bought` log.
+  `POST tx/mystery/claim` answers typed data for the link's key, then the claim (`claimAndOpen`: the box opens as it is
+  claimed); `tx/mystery/open`, `tx/mystery/take-back` and `GET /mystery/{poolId}` (`?claimer=` a wallet) do the rest.
+- **SDK.** `mystery`, `mysteryClaim`, `mysteryOpen`, `mysteryTakeBack` and `mysteryFacts` (`sdk/mystery.mjs`) build the
+  same plans on your RPC with the API's request fields and refusal codes. A note, a list link's wallets, whether a link
+  key is another link's (`GET /api/agent/v1/gift/link-key/<address>`, gift links and mystery links both now) and a
+  verified or list link's claim stay with Gifted Stock.
+- **`verify.mjs` 1.7.0** pins the mystery link contract (`mysteryGift`) and its router (`mysteryGiftRouter`) on Base and
+  checks `mystery_link_create` (with `--link-key`): the pool's tokens in the dollars asked, the prizes asked or the
+  ladder or jackpot giftedstock.com splits, the boxes, your key, who may claim and when, the fee, its slot and the draw
+  fee read from the contract and each leg as a gift's. `mystery_claim` recovers the link key's signature for your
+  wallet, `mystery_take_back` pays your wallet only and `mystery_open` holds the boxes asked: name it with
+  `--action mystery_open`, as its request is a gift open's. For gift links and mystery links alike, a link whose key is
+  your wallet stops, and a link asked with no `closesAt` must end 7 days from the plan (an hour either side), as
+  giftedstock.com sets it.
+- **Example script.** `mystery` (its link key made and saved as a gift link's), `mystery/open` and `mystery/take-back`;
+  `claim` takes a mystery link's share URL too.
+- **Sticker 9, `bankr`.** The SDK's box designs take `"bankr"` as a sticker (byte 9 in the design word), on the chain
+  since 4 Dec 2026 on both gift boxes and mystery links. A mystery link's design is held to the stickers the mystery link
+  contract draws (`maxSticker`).
+- **Send `"skill": "1.7.0"`.** Only 1.7.0 is served: 1.6.0 and older are refused with `skill_too_old`; a request with no
+  version is answered as 1.7.0.
+
 ## 1.6.0 - 2026-12-01
 
 - **Bridges with Ethereum and BNB Chain.** `POST /api/agent/v1/tx/swap` takes `"ethereum"` (ETH, USDC, USDT) or `"bnb"`

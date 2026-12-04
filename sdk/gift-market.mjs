@@ -154,8 +154,9 @@ const SLIPSTREAM = 0;
 const AERO = 1;
 const UNI_V3 = 2;
 const UNI_V4 = 4;
-/** The exchanges' contracts router v2 was built with, held against its own immutables before it is paid through. */
-const EXCHANGES = {
+/** The exchanges' contracts router v2 was built with, held against its own immutables before it is paid through (the
+ *  mystery gift router's too, 1.7.0). */
+export const EXCHANGES = {
   slipstream: PINNED[8453].aerodromeRouter,
   aero: PINNED[8453].aeroRouter,
   uniV3: PINNED[8453].uniswapRouter02,
@@ -170,7 +171,7 @@ const AERO_SPACINGS = [1, 10, 50, 100, 150, 200, 250];
 
 const poolKeyComponents = [{ name: "currency0", type: "address" }, { name: "currency1", type: "address" }, { name: "fee", type: "uint24" }, { name: "tickSpacing", type: "int24" }, { name: "hooks", type: "address" }];
 const poolKeyType = [{ type: "tuple[]", components: poolKeyComponents }];
-const poolIdOf = (k) => keccak256(encodeAbiParameters([{ type: "tuple", components: poolKeyComponents }], [{ ...k }]));
+export const poolIdOf = (k) => keccak256(encodeAbiParameters([{ type: "tuple", components: poolKeyComponents }], [{ ...k }]));
 
 function pathOf(venue, hops) {
   if (venue === UNI_V4) return encodeAbiParameters(poolKeyType, [hops.map((h) => ({ ...h.key }))]);
@@ -668,10 +669,12 @@ async function cheapest(c, routes, amountOut, what) {
   return best;
 }
 
-/** Router v2's buy of `items` × `boxes` with both fees, each leg on its cheapest route now, with the 0.5% margin. */
-async function quoteBuy(c, m, items, boxes, payWith, slotBps) {
+/** Router v2's buy of `items` × `boxes` with both fees, each leg on its cheapest route now, with the 0.5% margin.
+ *  `extraUsdc`: USDC the router pays besides (a mystery link's draw fee, 1.7.0), in the budget and bought with an ETH
+ *  payer's ETH, as the site's quoteBuyV2. */
+export async function quoteBuy(c, m, items, boxes, payWith, slotBps, extraUsdc = 0n) {
   const legs = [];
-  let budget = 0n;
+  let budget = extraUsdc;
   let ethItem = 0n;
   const ethRoutes = m.ethRoutes ?? [];
   for (const it of sorted(needs(items, boxes, m.feeBps, slotBps))) {

@@ -38,14 +38,16 @@ const LATEST = SDK_VERSION;
 const batchCreatedTopic = encodeEventTopics({ abi: giftsAbi, eventName: "BatchCreated" })[0];
 const claimedTopic = encodeEventTopics({ abi: giftsAbi, eventName: "Claimed" })[0];
 
-const obj = (v, field) => {
+export const obj = (v, field) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw refuse("bad_request", `${field} must be an object`);
   return v;
 };
 
 // ── box designs ──────────────────────────────────────
 
-const STICKER_IDS = ["frog", "cat", "dog", "bull", "bear", "rocket", "diamond", "moon"];
+// the site's order (web/components/gift/stickers.ts): a sticker's place counted from 1 is its byte in the design word;
+// 9 bankr on the chain since 4 Dec 2026 (the sticker store)
+export const STICKER_IDS = ["frog", "cat", "dog", "bull", "bear", "rocket", "diamond", "moon", "bankr"];
 const DEFAULT_DESIGN = { box: "#2b2f36", ribbon: "#b3423a", title: "Gifted Stock", titleColour: "#2b2f36", stickers: { left: null, top: null, right: null } };
 export const ZERO_DESIGN = `0x${"00".repeat(32)}`;
 const TITLE_CHARS = /^[A-Za-z0-9 .,!?'\-&]*$/;
@@ -87,7 +89,7 @@ function designOfWord(word) {
 
 const COLOUR = /^#[0-9a-fA-F]{6}$/;
 /** A box's design as the contract keeps it: none (the Gifted Stock box), a design word, or the form's fields. */
-function designIn(v) {
+export function designIn(v) {
   if (v === undefined || v === null) return ZERO_DESIGN;
   const bad = (why) => refuse("bad_design", `design ${why}`);
   if (typeof v === "string") {
@@ -137,7 +139,7 @@ function designIn(v) {
 
 // ── input ──────────────────────────────────────────────────────────────────────────────
 
-function tokenIn(v, field) {
+export function tokenIn(v, field) {
   if (typeof v !== "string" || v.length > 64) throw refuse("bad_token", `${field} must be a ticker (NVDAc, USDC, ETH) or a token address`);
   const s = v.trim();
   const t = /^0x[0-9a-fA-F]{40}$/.test(s) ? tokenOf(s) : GIFT_TOKENS.find((x) => x.ticker.toLowerCase() === s.toLowerCase());
@@ -193,7 +195,7 @@ export function payIn(v) {
   throw refuse("bad_pay", `payWith must be "USDC" or "ETH": the gift router buys what each box holds as the gift is made`);
 }
 
-function noteIn(v) {
+export function noteIn(v) {
   if (v === undefined || v === null) return "";
   if (typeof v !== "string") throw refuse("bad_note", "note must be a string");
   const note = v.trim();
@@ -204,7 +206,7 @@ function noteIn(v) {
   return note;
 }
 
-function whenIn(v, field) {
+export function whenIn(v, field) {
   const n = typeof v === "number" ? v
     : typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v)
     : typeof v === "string" && v.length <= 40 ? Math.floor(Date.parse(v) / 1000)
@@ -327,7 +329,7 @@ async function resolveTo(clients, asked) {
 }
 
 /** A wallet's basename (or, with a mainnet client, its ENS name), only when the name resolves back to it. */
-async function nameOf(clients, wallet) {
+export async function nameOf(clients, wallet) {
   const b = clientFor(clients, "base");
   try {
     const node = namehash(`${wallet.slice(2).toLowerCase()}.80002105.reverse`);
@@ -384,14 +386,14 @@ async function tried(c, functionName, args, account) {
 }
 
 /** A note's text, from the store that keeps it by its hash (GET /api/agent/v1/gift/note); null for none. */
-async function noteText(site, hash) {
+export async function noteText(site, hash) {
   if (!hash || /^0x0{64}$/.test(hash)) return null;
   const r = await askApi(site, `/gift/note?hash=${hash}`);
   // only the text that IS the gift's hash: an answer that differs is no note of this gift
   return typeof r?.note === "string" && keccak256(toBytes(r.note)).toLowerCase() === String(hash).toLowerCase() ? r.note : null;
 }
 
-function body0(body) {
+export function body0(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw refuse("bad_json", "the request must be an object");
 }
 
@@ -794,7 +796,7 @@ export async function giftTopUpPlan(clients, body, { api = SITE } = {}) {
   for (const k of Object.keys(body)) {
     if (!TOP_UP_FIELDS.includes(k)) throw refuse("unknown_field", `"${k.slice(0, 40)}" is not a field here: send { wallet, skill, batchId, boxes, payWith }. A top up keeps the link's own contents`);
   }
-  // skill 1.6.0 or none, as the API since 1 Dec 2026: an older one is skill_too_old
+  // this skill's version or none, as the API since 1 Dec 2026: an older one is skill_too_old
   checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const owner = addressOf(body.wallet, "wallet");

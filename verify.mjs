@@ -4,7 +4,7 @@
  * every step's contract, function and arguments, the calls inside a swap, what goes in, what comes out, the fee and
  * who is paid - all pinned in this file or read on the chain, never taken from the API's own word. It needs no key.
  *
- *   node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0xKeyAddress] [--manager-pays] [--max-box-usd 25] [--offline]
+ *   node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>' [--action mystery_open] [--link-key 0xKeyAddress] [--manager-pays] [--max-box-usd 25] [--offline]
  *   curl -s … | node verify.mjs - --wallet 0xYou --request '…'
  *
  *   import { verifyPlan } from "./verify.mjs";
@@ -37,6 +37,12 @@
  * and every bridge stops for a contract wallet (code that is not an EIP-7702 delegation) where the money leaves and where
  * it lands when a client for that chain is given. A bridge from a chain with no client of yours is not checked: it stops.
  *
+ * 1.7.0: mystery links (the mystery link contract and its buy router, pinned): a link's buy holds what you asked - the
+ * pool's tokens, its prizes (your own list or a ladder or a jackpot as giftedstock.com splits it), your link key, who may
+ * claim, when claims open and close (always an end date) - each leg for no more than it costs now and 3%, the fee and its
+ * slot as a gift's, the draw fee the contract's own now; a claim, an open (`--action mystery_open`: its request is a gift
+ * open's) and a take back to your own wallet. Requests carry 1.7.0.
+ *
  * 29 Nov 2026 (security review): a token named by its ticker must be a real stock token (Base: the 0xb2 address every
  * tokenized stock has, or a token's pinned address; Robinhood Chain: Robinhood's stock token beacon) or the plan stops; a
  * bridge's payout is held to 1:1 (money for money, ETH for ETH) or ETH's Chainlink price, less the bridge's limit, never
@@ -51,12 +57,12 @@ import { pathToFileURL } from "node:url";
 import {
   BaseError, ContractFunctionRevertedError, ExecutionRevertedError, InsufficientFundsError, RpcRequestError,
   concat, createPublicClient, decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeFunctionData,
-  erc20Abi, formatEther, formatUnits, getAddress, hashStruct, http, isAddress, keccak256, namehash, parseAbi, parseAbiParameters, parseUnits, toBytes,
+  erc20Abi, formatEther, formatUnits, getAddress, hashStruct, http, isAddress, keccak256, namehash, parseAbi, parseAbiParameters, parseUnits, recoverTypedDataAddress, toBytes,
   toFunctionSelector, zeroAddress, zeroHash,
 } from "viem";
 import { formatAbiItem } from "viem/utils";
 
-export const VERSION = "1.6.0";
+export const VERSION = "1.7.0";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.
@@ -75,6 +81,9 @@ export const PINNED = {
     relayDepository: "0x4cD00E387622C35bDDB9b4c962C136462338BC31",
     // 1.5.0: partners and campaigns (the campaign vault, the same address on both chains)
     campaignVault: "0xc5Fefb7D57c5D58DbC1E6C8D0B637C15F1cAb1Af",
+    // 1.7.0: mystery links (the mystery link contract and its buy router)
+    mysteryGift: "0xf6EAA83CEa04e0aB7eDD5a3773B98aCf449434E6",
+    mysteryGiftRouter: "0xDfA0Ef4B9C41592d24362BfB839094b6ef9A7D66",
   },
   4663: {
     normalBox: "0xB669dF5aB27db31c20696743e9C78951c863c1Ca",
@@ -208,6 +217,24 @@ const giftRouterAbi = parseAbi([
   // 1.5.2: more boxes on your own gift link (the router calls the gift box's topUpFor with your wallet as its creator)
   "function topUp(uint256 batchId, uint32 extra, Leg[] legs, uint32 maxFeeBps, address frontend, uint16 frontendBps, Pay pay) payable",
 ]);
+// 1.7.0: the mystery link contract - a claim (claimAndOpen opens the box as it is claimed), an open, a take back - and its
+// buy router (a link's pool bought as a gift's boxes are, its prizes and the draw fee with it)
+const mysteryGiftAbi = parseAbi([
+  "function claim(uint256 poolId, bytes linkSig, uint256 deadline, bytes verifierSig, bytes32[] proof)",
+  "function claimAndOpen(uint256 poolId, bytes linkSig, uint256 deadline, bytes verifierSig, bytes32[] proof)",
+  "function open(uint256[] ids)",
+  "function reclaim(uint256 poolId, address to)",
+  "function takeBackNow(uint256 poolId) view returns (uint64 units, bool closes, uint64 returnedUnits, uint256[] amounts)",
+]);
+const mysteryRouterAbi = parseAbi([
+  "struct Item { address token; uint256 amount; }",
+  "struct Tier { uint64 prize; uint32 count; uint32 left; }",
+  "struct Options { address linkKey; uint8 gateKind; bytes32 gate; bytes32 design; bytes32 messageHash; uint40 claimFrom; uint40 claimUntil; address frontend; uint16 frontendBps; uint32 maxFeeBps; uint96 maxDrawFee; }",
+  "struct Leg { uint8 venue; bytes path; uint256 maxIn; }",
+  "struct UsdcPermit { uint256 value; uint256 deadline; uint8 v; bytes32 r; bytes32 s; }",
+  "struct Pay { uint256 budget; uint256 deadline; uint8 ethVenue; bytes ethPath; UsdcPermit permit; }",
+  "function buy(Item[] items, Leg[] legs, Tier[] tiers, Options opt, Pay pay) payable",
+]);
 const routerAbi = parseAbi(["function multicall(bytes[] data) payable"]);
 // Uniswap's SwapRouter02: its multicall carries the deadline, its exactInput takes none
 const router02Abi = parseAbi(["function multicall(uint256 deadline, bytes[] data) payable"]);
@@ -273,6 +300,13 @@ const rhParamsAbi = parseAbi(["function params() view returns ((address usdg,add
 const registryAbi = parseAbi(["function resolver(bytes32 node) view returns (address)"]);
 const resolverAbi = parseAbi(["function addr(bytes32 node) view returns (address)"]);
 const giftItemsAbi = parseAbi(["function batchItems(uint256 batchId) view returns ((address token, uint256 amount)[])"]);
+// the mystery link contract's fees, fee wallet, a link's key and its signing domain (1.7.0)
+const poolReadAbi = parseAbi([
+  "function fees() view returns (uint32 feeBps, address drawFeeToken, uint96 drawFee)",
+  "function settings() view returns (address feeWallet, uint32 ourFeeBps, bool paused, address verifier, address renderer, address beacon, uint8 maxSticker, uint256 boxesMade, uint256 poolsMade)",
+  "function poolOf(uint256 poolId) view returns (address creator, uint40 createdAt, uint8 gateKind, bool closed, address linkKey, uint32 boxes, uint32 unclaimed, uint32 opens, uint32 drawn, uint40 claimFrom, uint40 claimUntil, uint64 totalUnits, uint64 drawnUnits)",
+  "function eip712Domain() view returns (bytes1 fields, string name, string version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] extensions)",
+]);
 // the quoters as views (they revert inside and catch), as the site reads them
 const pathQuoterAbi = parseAbi(["function quoteExactOutput(bytes path, uint256 amountOut) view returns (uint256 amountIn, uint160[] a, uint32[] b, uint256 c)"]);
 const aeroQuoterAbi = parseAbi(["function quoteExactOutputSingleV3(address pool, address tokenIn, uint256 amountOut, uint160 sqrtPriceLimitX96) view returns (uint256 amountIn, uint160 a, uint32 b)"]);
@@ -284,7 +318,7 @@ const v4QuoterAbi = parseAbi([
 ]);
 
 const ABI_OF = {
-  8453: { normalBox: baseBoxAbi, premiumBox: baseBoxAbi, giftBox: giftAbi, giftRouter: giftRouterAbi, aerodromeRouter: routerAbi, aeroRouter: routerAbi, uniswapRouter02: router02Abi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi },
+  8453: { normalBox: baseBoxAbi, premiumBox: baseBoxAbi, giftBox: giftAbi, giftRouter: giftRouterAbi, aerodromeRouter: routerAbi, aeroRouter: routerAbi, uniswapRouter02: router02Abi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi, mysteryGift: mysteryGiftAbi, mysteryGiftRouter: mysteryRouterAbi },
   4663: { normalBox: rhBoxAbi, premiumBox: rhBoxAbi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi },
   1: { relayDepository: relayAbi },
   56: { relayDepository: relayAbi },
@@ -324,12 +358,18 @@ const BASKET_CREATE = "basket_create";
 const VAULT_ACTIONS = ["partner_create", "pool_withdraw", "partner_manager", "campaign_launch", "campaign_raise", "campaign_cancel", "campaign_claim"];
 const VAULT_ACTION_OF = { create: "partner_create", withdraw: "pool_withdraw", manager: "partner_manager", launch: "campaign_launch", raise: "campaign_raise", cancel: "campaign_cancel", claim: "campaign_claim" };
 
+/** 1.7.0: a mystery link's plans (POST tx/mystery, tx/mystery/claim, tx/mystery/open, tx/mystery/take-back). */
+const MYSTERY_ACTIONS = ["mystery_link_create", "mystery_claim", "mystery_open", "mystery_take_back"];
+/** Request bodies two actions share, by the action their shape reads as: an open of mystery link boxes is a gift open's
+ *  `{ wallet, ids }`, so it is checked as a mystery open only when you name that action. */
+const SAME_SHAPE = { gift_open: ["mystery_open"] };
+
 /** The actions a plan can be, and which of them are checked against the chain itself. */
-export const ACTIONS = ["buy", "open", "send", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_claim", "gift_open", "gift_take_back", "gift_top_up", ...VAULT_ACTIONS];
-const READS_CHAIN = new Set(["buy", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS]);
+export const ACTIONS = ["buy", "open", "send", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_claim", "gift_open", "gift_take_back", "gift_top_up", ...VAULT_ACTIONS, ...MYSTERY_ACTIONS];
+const READS_CHAIN = new Set(["buy", "settle", "swap", "bridge", "gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS, "mystery_link_create"]);
 /** The actions whose request must name this version: the API plans its latest without one, which may one day be newer than
  *  this file (1 Dec 2026: the API serves 1.6.0 alone; before, it answered a request with no version as 1.2.0). */
-const NEEDS_SKILL = new Set(["gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS]);
+const NEEDS_SKILL = new Set(["gift_create", "gift_link_create", "basket_buy", BASKET_CREATE, "gift_top_up", ...VAULT_ACTIONS, "mystery_link_create"]);
 
 /** What a request body asks for, by its shape: the plan must be that, whatever it calls itself. */
 export function actionOf(r) {
@@ -341,6 +381,8 @@ export function actionOf(r) {
     return kind;
   }
   if (r.from && r.to && typeof r.from === "object" && typeof r.to === "object" && r.amount !== undefined) return r.from.chain === r.to.chain ? "swap" : "bridge";
+  // a mystery link names its prizes (1.7.0): a gift never does
+  if (Array.isArray(r.items) && r.prizes !== undefined) return "mystery_link_create";
   // a new basket names itself and its items, never a recipient or a link
   if (Array.isArray(r.items) && typeof r.name === "string" && r.to === undefined && r.link === undefined) return BASKET_CREATE;
   if (Array.isArray(r.items)) return r.link ? "gift_link_create" : "gift_create";
@@ -353,6 +395,8 @@ export function actionOf(r) {
   // { wallet, chain, box } with no ids: open every sealed box of that kind the wallet holds (a recipient or a link
   // in it means another action written wrong, never an open)
   if (r.ids === undefined && r.to === undefined && r.batchId === undefined && r.chain !== undefined && r.box !== undefined) return "open";
+  // a mystery link's claim or take back (1.7.0): its poolId, never a gift's batchId, items or ids
+  if (r.poolId !== undefined && r.batchId === undefined && r.items === undefined && r.ids === undefined) return r.signature !== undefined ? "mystery_claim" : "mystery_take_back";
   // more boxes on a link: its batch, how many and how they are paid; never items, a link or recipients (a gift's own)
   if (r.batchId !== undefined && r.boxes !== undefined && r.payWith !== undefined && r.signature === undefined && r.items === undefined && r.link === undefined && r.to === undefined) return "gift_top_up";
   if (r.batchId !== undefined && r.signature !== undefined) return "gift_claim";
@@ -744,7 +788,7 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     const asked = actionOf(request);
     const kind = action ?? asked;
     if (!ACTIONS.includes(kind)) stop("the request body is not one this file knows");
-    if (action && asked && action !== asked) stop(`the request body asks for ${an(asked)}, not ${an(action)}`);
+    if (action && asked && action !== asked && !SAME_SHAPE[asked]?.includes(action)) stop(`the request body asks for ${an(asked)}, not ${an(action)}`);
     if (request.wallet !== undefined && !same(request.wallet, me)) stop("the request names another wallet");
     if (request.skill !== undefined && request.skill !== VERSION) stop(`the request names skill ${String(request.skill).slice(0, 20)}, and this file is ${VERSION}`);
     if (NEEDS_SKILL.has(kind) && request.skill !== VERSION) stop(`send "skill": "${VERSION}" with the request: this file checks ${VERSION}'s plans, and the API plans its latest version without one`);
@@ -753,9 +797,10 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     if (outerSide && kind !== "bridge") stop("nothing swaps on Ethereum or BNB Chain here: money only bridges there, with Base or Robinhood Chain");
     if (outerSide && request.skill !== VERSION) stop(`send "skill": "${VERSION}" with the request: this file checks ${VERSION}'s bridges with Ethereum and BNB Chain`);
     if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps) || plan.steps.length === 0) stop("the plan has no steps");
+    if (!action && SAME_SHAPE[kind]?.includes(plan.action)) stop(`the request body is the same for ${an(kind)} and ${an(plan.action)}: name the action you asked for (--action ${plan.action}, \`action\` from JavaScript)`);
     if (plan.action !== kind) stop(`you asked for ${an(kind)} and the plan is ${an(clean(plan.action, 40))}`);
     // a launch's chain is the prize's; every other vault action names its own (never the plan's word)
-    const chainName = kind === "swap" || kind === "bridge" ? request.from?.chain : kind.startsWith("gift") || kind === "basket_buy" ? "base"
+    const chainName = kind === "swap" || kind === "bridge" ? request.from?.chain : kind.startsWith("gift") || kind.startsWith("mystery") || kind === "basket_buy" ? "base"
       : kind === "campaign_launch" ? request.prize?.chain : kind === BASKET_CREATE ? "base" : request.chain;
     const chainId = CHAIN_ID[chainName];
     if (!chainId || (OUTER_IDS.has(chainId) && kind !== "bridge")) stop("the request names no chain (base or robinhood; ethereum or bnb for a bridge's side)");
@@ -1028,6 +1073,61 @@ const CHECKS = {
     if (s.args[0] !== int(c.request.batchId, "request.batchId")) stop(`${s.n} takes back from link ${s.args[0]}, not ${c.request.batchId}`);
     if (!same(s.args[2], c.me)) stop(`${s.n} takes boxes back to ${s.args[2]}, not your wallet`);
     c.lines.push(`${s.n}: take back ${s.args[1]} unclaimed box(es) from link ${s.args[0]}`);
+  },
+
+  // ── mystery links (1.7.0) ───────────────────────────────────────────────────────────────────────────────────────
+  mystery_link_create: (c) => mystery(c),
+
+  async mystery_claim(c) {
+    steps(c, 1, 1);
+    const s = call(c.steps[0], ["mysteryGift"], ["claimAndOpen", "claim"], "a claim on the mystery link contract");
+    noEth(s);
+    const poolId = int(c.request.poolId, "request.poolId");
+    if (s.args[0] !== poolId) stop(`${s.n} claims from mystery link ${s.args[0]}, not ${c.request.poolId}`);
+    if (!same(s.args[1], c.request.signature)) stop(`${s.n} carries another link signature than yours`);
+    // the link key's signature names the claimer: read on the chain, it must be this link's key naming your wallet
+    if (c.pub) {
+      const pool = PINNED[8453].mysteryGift;
+      const [head, d] = await Promise.all([
+        c.pub.readContract({ address: pool, abi: poolReadAbi, functionName: "poolOf", args: [poolId] }),
+        c.pub.readContract({ address: pool, abi: poolReadAbi, functionName: "eip712Domain" }),
+      ]);
+      if (!same(d[4], pool) || d[3] !== 8453n) stop("the mystery link contract answered with another signing domain");
+      let signer = null;
+      try {
+        signer = await recoverTypedDataAddress({
+          domain: { name: d[1], version: d[2], chainId: 8453, verifyingContract: pool },
+          types: { Claim: [{ name: "poolId", type: "uint256" }, { name: "claimer", type: "address" }] },
+          primaryType: "Claim",
+          message: { poolId, claimer: c.me },
+          signature: s.args[1],
+        });
+      } catch {
+        stop(`${s.n}'s link signature does not recover`);
+      }
+      if (!same(signer, head[4])) stop(`${s.n}'s link signature is not this link's key naming your wallet`);
+      c.lines.push(`${s.n}: the link signature is mystery link ${poolId}'s key naming your wallet`);
+    } else c.unchecked.push(`${s.n}: whether the link signature is this link's key naming your wallet (no chain reads)`);
+    if (s.args[3] !== "0x" || s.args[4].length) c.unchecked.push(`${s.n}: Gifted Stock's approval or list proof inside it, which the contract checks`);
+    c.lines.push(`${s.n}: claim ${s.fn === "claimAndOpen" ? "and open " : ""}a box from mystery link ${s.args[0]}; its prize goes to your wallet once drawn`);
+  },
+
+  async mystery_open(c) {
+    steps(c, 1, 1);
+    const s = call(c.steps[0], ["mysteryGift"], ["open"], "an open of mystery link boxes");
+    noEth(s);
+    if (s.args[0].length > 50) stop(`${s.n} opens ${s.args[0].length} boxes: 50 at most`);
+    sameIds(s.args[0], c.request.ids, s.n);
+    c.lines.push(`${s.n}: open mystery link boxes ${s.args[0].join(", ")}; each prize goes to your wallet once drawn`);
+  },
+
+  async mystery_take_back(c) {
+    steps(c, 1, 1);
+    const s = call(c.steps[0], ["mysteryGift"], ["reclaim"], "a take-back on the mystery link contract");
+    noEth(s);
+    if (s.args[0] !== int(c.request.poolId, "request.poolId")) stop(`${s.n} takes back from mystery link ${s.args[0]}, not ${c.request.poolId}`);
+    if (!same(s.args[1], c.me)) stop(`${s.n} takes prizes back to ${s.args[1]}, not your wallet`);
+    c.lines.push(`${s.n}: take back what is free on your mystery link ${s.args[0]} to your wallet`);
   },
 
   // ── the campaign vault (1.5.0) ─────────────────────────────────────────────────────────────────────────────────
@@ -1727,6 +1827,8 @@ async function gift(c, link) {
     const l = r.link ?? {};
     if (!c.linkKeyAddress) stop("a gift link: give the address of the link key you made (--link-key)");
     if (!same(opt.linkKey, c.linkKeyAddress)) stop(`${n} makes a link with another key than yours`);
+    // a link's key goes into its share URL: never your wallet's own
+    if (same(opt.linkKey, c.me)) stop(`${n} makes a link whose key is your wallet: make a fresh key for each link`);
     if (boxes !== Number(int(l.boxes, "request.link.boxes"))) stop(`${n} makes ${boxes} boxes, not ${l.boxes}`);
     if (recipients.length) stop(`${n} makes a link that also sends to wallets`);
     const [kind, gate] = l.who === "anyone" ? [0, zeroHash] : l.who === "verified" ? [1, VERIFIED_RULE] : l.who === "list" ? [2, listRoot(l.list ?? [])] : stop("request.link.who is anyone, verified or list");
@@ -1734,7 +1836,8 @@ async function gift(c, link) {
     const from = l.opensAt === undefined || l.opensAt === null || l.opensAt === 0 ? 0 : when(l.opensAt, "request.link.opensAt");
     if (Number(opt.claimFrom) !== from) stop(`${n} opens claims at another time than asked`);
     if (l.closesAt === undefined) {
-      if (!(Number(opt.claimUntil) > c.now && Number(opt.claimUntil) <= c.now + 7 * DAY + 3_600)) stop(`${n} closes claims at another time than the 7 days asked`);
+      // the 7 days giftedstock.com gives from the plan's making: an hour's room either side, never a link that ends early
+      if (!(Number(opt.claimUntil) >= c.now + 7 * DAY - 3_600 && Number(opt.claimUntil) <= c.now + 7 * DAY + 3_600)) stop(`${n} closes claims at another time than the 7 days asked`);
     } else if (Number(opt.claimUntil) !== (l.closesAt === null || l.closesAt === 0 ? 0 : when(l.closesAt, "request.link.closesAt"))) stop(`${n} closes claims at another time than asked`);
     who = `behind a link (${l.who}), claims ${from ? `from ${new Date(from * 1000).toISOString()} ` : ""}until ${Number(opt.claimUntil) ? new Date(Number(opt.claimUntil) * 1000).toISOString() : "no end"}`;
   } else {
@@ -1855,6 +1958,266 @@ async function topUp(c) {
   c.lines.push(`${n}: top up your gift link ${batchId} from ${had} to ${BigInt(had) + extra} boxes (${left} unclaimed now), each holding ${each.join(" + ")}, ${fee}`);
 }
 
+// ── mystery links (1.7.0) ───────────────────────────────────────────────────────────────────────────────────────
+
+/** A ladder's steps by its boxes, `[most boxes, steps]`, as giftedstock.com splits a mystery link's pool. */
+const LADDER_STEPS = [[1, 1], [4, 2], [9, 3], [24, 4], [99, 5], [499, 6], [999, 7], [4_999, 8], [9_999, 9], [19_999, 10], [49_999, 11], [100_000, 12]];
+const POOL_MAX_TIERS = 16;
+const POOL_MAX_BOXES = 100_000;
+const ladderSteps = (boxes) => (LADDER_STEPS.find(([most]) => boxes <= most) ?? LADDER_STEPS[LADDER_STEPS.length - 1])[1];
+function ladderCounts(n, k) {
+  if (k <= 1) return [n];
+  let lo = 1;
+  let hi = n;
+  for (let j = 0; j < 60; j++) {
+    const r = (lo + hi) / 2;
+    let sum = 0;
+    for (let i = 0; i < k; i++) sum += r ** i;
+    if (sum > n) hi = r;
+    else lo = r;
+  }
+  const counts = [];
+  let used = 0;
+  for (let i = 0; i < k - 1; i++) {
+    const x = Math.max(i ? counts[i - 1] : 1, Math.round(lo ** i));
+    counts.push(x);
+    used += x;
+  }
+  const last = n - used;
+  if (last < counts[k - 2]) return null;
+  counts.push(last);
+  return counts;
+}
+/** Prize rows with the same prize joined, biggest first, none of zero: a deck compared whatever its rows' order. */
+function mergeDeck(rows) {
+  const by = new Map();
+  for (const r of rows) if (r.count > 0 && r.cents > 0) by.set(r.cents, (by.get(r.cents) ?? 0) + r.count);
+  return [...by.entries()].map(([cents, count]) => ({ cents, count })).sort((a, b) => b.cents - a.cents);
+}
+/** A ladder's or a jackpot's prizes for `boxes` boxes sharing `totalCents`, in cents, exactly as giftedstock.com's form
+ *  and the API split them (web/lib/pools.ts `deckFor`): the cents rounding leaves on the top prize. */
+function deckFor(style, boxes, totalCents) {
+  const n = Math.max(1, Math.floor(boxes));
+  const T = Math.max(0, Math.floor(totalCents));
+  const row = (share, count) => (count > 0 ? { cents: Math.floor((T * share) / count), count } : null);
+  let rows = [];
+  if (n === 1) rows = [{ cents: T, count: 1 }];
+  else if (style === "jackpot") rows = [row(0.5, 1), row(0.5, n - 1)];
+  else {
+    for (let k = ladderSteps(n); k >= 2; k--) {
+      const counts = ladderCounts(n, k);
+      if (!counts) continue;
+      const weights = counts.map((_, i) => 2 ** (k - 1 - i));
+      const all = counts.reduce((sum, x, i) => sum + x * weights[i], 0);
+      const ladder = counts.map((count, i) => ({ cents: Math.floor((T * weights[i]) / all), count }));
+      if (ladder[k - 1].cents >= 1) {
+        rows = ladder;
+        break;
+      }
+    }
+  }
+  const top = rows[0];
+  if (top && top.count === 1) top.cents += T - rows.reduce((sum, r) => sum + (r ? r.cents * r.count : 0), 0);
+  return mergeDeck(rows.filter((r) => !!r));
+}
+const deckWords = (rows) => rows.map((r) => `${r.count} x $${(r.cents / 100).toFixed(2)}`).join(" + ");
+
+/** The mystery link contract's fee and draw fee now with the app-fee slot's share of TOTAL_FEE_BPS its fee leaves; its
+ *  fees go to the fee wallet, its draw fee in USDC. */
+async function poolFeesNow(c) {
+  const pool = PINNED[8453].mysteryGift;
+  const [[feeBps, drawFeeToken, drawFee], [feeWallet]] = await Promise.all([
+    c.pub.readContract({ address: pool, abi: poolReadAbi, functionName: "fees" }),
+    c.pub.readContract({ address: pool, abi: poolReadAbi, functionName: "settings" }),
+  ]);
+  if (!same(feeWallet, FEE_WALLET)) stop(`the mystery link contract's fees go to ${feeWallet}, not the fee wallet`);
+  if (drawFee > 0n && !same(drawFeeToken, MONEY[8453].address)) stop("the mystery link contract's draw fee is not in USDC");
+  const fee = BigInt(feeBps);
+  return { fee, slot: fee < TOTAL_FEE_BPS ? TOTAL_FEE_BPS - fee : 0n, drawFee: BigInt(drawFee) };
+}
+
+/**
+ * How a mystery link is paid, through the mystery link router: each item's leg as a gift's (`payment` above), the whole
+ * pool once with both fees on it, the budget exactly those legs, the USDC with both fees and the draw fee, the deadline
+ * within validUntil, no permit; in USDC an exact approval of the budget for the mystery link router, in ETH the pool's ETH
+ * and no more than the budget is worth at Chainlink's price and 5%.
+ */
+async function poolPayment(c, { last, items, legs, fees, pay, symbols, drawFee, p = last.args[4] }) {
+  const { address: usdc, weth } = MONEY[8453];
+  const n = last.n;
+  if (c.plan.validUntil === undefined) stop("a mystery link bought through the router has a validUntil");
+  if (legs.length !== items.length) stop(`${n} buys ${legs.length} legs for ${items.length} tokens`);
+  let budget = drawFee;
+  let ethItem = 0n;
+  for (const [i, it] of items.entries()) {
+    const leg = legs[i];
+    const where = `${n}, leg ${i + 1}`;
+    if (same(it.token, usdc) || (same(it.token, zeroAddress) && pay === "eth")) {
+      if (leg.venue !== 0 || leg.path !== "0x" || leg.maxIn !== 0n) stop(`${where} swaps for the ${clean(symbols[i], 32)} it puts in as it is`);
+      if (same(it.token, usdc)) budget += needOf(it.amount, 1n, fees);
+      else ethItem = needOf(it.amount, 1n, fees);
+      continue;
+    }
+    if (same(it.token, weth)) stop(`${where} puts WETH in the pool: ETH is the item`);
+    if (leg.venue === 3) stop(`${where} buys on Aerodrome classic, which spends all of maxIn: no Gifted Stock plan does`);
+    const bought = same(it.token, zeroAddress) ? weth : it.token;
+    if (same(it.token, zeroAddress)) {
+      if (leg.venue > 2) stop(`${where} buys ETH on exchange ${leg.venue}`);
+      pathFrom(leg.path, weth, usdc, where);
+    } else if (leg.venue === 4) v4From(leg.path, it.token, usdc, where);
+    else if (leg.venue <= 2) pathFrom(leg.path, it.token, usdc, where);
+    else stop(`${where} names exchange ${leg.venue}`);
+    if (leg.maxIn === 0n) stop(`${where} buys with nothing`);
+    const need = needOf(it.amount, 1n, fees);
+    const cost = await legCost(c, leg.venue, leg.path, bought, need, where);
+    if (leg.maxIn * 10_000n > cost * (10_000n + LEG_ROOM_BPS) + 10_000n) stop(`${where} may spend ${formatUnits(leg.maxIn, 6)} USDC on its ${clean(symbols[i], 32)}, over 3% above the ${formatUnits(cost, 6)} it costs now`);
+    budget += leg.maxIn;
+  }
+  c.lines.push(`${n}: each item's most to spend is within 3% of what it costs now, on its exchange's own quoter`);
+  if (p.budget !== budget) stop(`${n}'s budget is not what its legs, the USDC with both fees and the draw fee take`);
+  if (p.deadline > BigInt(c.plan.validUntil)) stop(`${n}'s deadline is after the plan's validUntil`);
+  const pm = p.permit;
+  if (pm.value !== 0n || pm.deadline !== 0n || pm.v !== 0 || pm.r !== zeroHash || pm.s !== zeroHash) stop(`${n} carries a permit you did not sign`);
+  if (pay === "usdc") {
+    if (p.ethPath !== "0x" || p.ethVenue !== 0) stop(`${n} pays with ETH, not USDC`);
+    noEth(last);
+    steps(c, 1, 2);
+    if (c.steps.length === 2) {
+      approval(c.steps[0], usdc, "mysteryGiftRouter", budget);
+      c.lines.push(`${c.steps[0].n}: approve exactly ${formatUnits(budget, 6)} USDC for the mystery link router`);
+    }
+    c.lines.push(`${n}: pays at most ${formatUnits(budget, 6)} USDC, the draw fee in it; what it does not spend comes back`);
+    return { budget, ethItem: 0n };
+  }
+  steps(c, 1, 1);
+  if (p.ethVenue > 2) stop(`${n} buys its USDC with ETH on exchange ${p.ethVenue}`);
+  pathFrom(p.ethPath, usdc, weth, `${n}'s ETH path`);
+  if (budget === 0n ? last.value !== ethItem : last.value <= ethItem) {
+    stop(`${n} sends ${formatUnits(last.value, 18)} ETH: the pool's own ETH with both fees is ${formatUnits(ethItem, 18)}${budget === 0n ? "" : ", with USDC still to buy"}`);
+  }
+  const eth8 = await ethPrice(c);
+  const buying = last.value - ethItem;
+  if (budget > 0n && buying * eth8 * 100n > budget * 10n ** 20n * 105n) stop(`${n} sends ${formatUnits(buying, 18)} ETH to buy at most ${formatUnits(budget, 6)} USDC: over 5% above ETH's Chainlink price`);
+  c.lines.push(`${n}: sends ${formatUnits(last.value, 18)} ETH${ethItem ? ` (${formatUnits(ethItem, 18)} of it the pool's ETH with both fees)` : ""} to buy at most ${formatUnits(budget, 6)} USDC, the draw fee in it; what it does not spend comes back as ETH`);
+  return { budget, ethItem };
+}
+
+/**
+ * A mystery link (1.7.0): the mystery link router's buy of the pool asked - its tokens and dollars, its prizes as asked
+ * (your own list or a ladder or a jackpot split exactly as giftedstock.com splits it), your link key, who may claim, when
+ * claims open and close - the fee and its slot as a gift's, the draw fee the contract's own now and what pays.
+ */
+async function mystery(c) {
+  const r = c.request;
+  const pay = typeof r.payWith === "string" ? r.payWith.trim().toLowerCase() : "";
+  if (pay !== "usdc" && pay !== "eth") stop("request.payWith is USDC or ETH");
+  const { address: usdc } = MONEY[8453];
+  const fees = await poolFeesNow(c);
+  const last = call(c.steps.at(-1), ["mysteryGiftRouter"], ["buy"], "the mystery link router's buy");
+  const [items, legs, tiers, opt] = last.args;
+  const n = last.n;
+
+  // the fee, its slot and the draw fee: the mystery link contract's own, read now, 2.5% on top in all plus the draw fee
+  if (BigInt(opt.maxFeeBps) !== fees.fee) stop(`${n} allows a fee of ${opt.maxFeeBps} bps: the mystery link contract's is ${fees.fee}`);
+  if (BigInt(opt.frontendBps) !== fees.slot) stop(`${n} pays an app fee of ${opt.frontendBps} bps: with the mystery link contract's ${fees.fee} bps it is ${fees.slot}, ${Number(TOTAL_FEE_BPS) / 100}% on top in all`);
+  if (fees.slot === 0n ? !same(opt.frontend, zeroAddress) : !same(opt.frontend, FEE_WALLET)) stop(`${n} pays the app fee to ${opt.frontend}, not the fee wallet`);
+  if (opt.maxDrawFee !== fees.drawFee) stop(`${n} allows a draw fee of ${formatUnits(opt.maxDrawFee, 6)} USDC a box a token: the mystery link contract's is ${formatUnits(fees.drawFee, 6)}`);
+
+  // the box's design and the note, as a gift's
+  if (r.design === undefined || r.design === null) {
+    if (opt.design !== zeroHash) stop(`${n} puts a design on the box you did not ask for`);
+  } else if (typeof r.design === "string") {
+    if (!same(opt.design, r.design)) stop(`${n} puts another design on the box than yours`);
+  } else c.review.push(`${n}: the box's design is the API's word for yours${titleOf(opt.design) ? `; its title reads "${titleOf(opt.design)}"` : ""}`);
+  const note = typeof r.note === "string" ? r.note.trim() : "";
+  if (opt.messageHash !== (note ? keccak256(toBytes(note)) : zeroHash)) stop(`${n} carries another note than yours`);
+
+  // the link: your key, who may claim, when claims open and close (a mystery link always ends)
+  const l = r.link ?? {};
+  if (!c.linkKeyAddress) stop("a mystery link: give the address of the link key you made (--link-key)");
+  if (!same(opt.linkKey, c.linkKeyAddress)) stop(`${n} makes a link with another key than yours`);
+  // a link's key goes into its share URL: never your wallet's own
+  if (same(opt.linkKey, c.me)) stop(`${n} makes a link whose key is your wallet: make a fresh key for each link`);
+  if (l.linkKeyAddress !== undefined && !same(opt.linkKey, l.linkKeyAddress)) stop(`${n} makes a link with another key than request.link.linkKeyAddress`);
+  const [kind, gate] = l.who === "anyone" ? [0, zeroHash] : l.who === "verified" ? [1, VERIFIED_RULE] : l.who === "list" ? [2, listRoot(l.list ?? [])] : stop("request.link.who is anyone, verified or list");
+  if (opt.gateKind !== kind || opt.gate !== gate) stop(`${n} lets other wallets claim than "${l.who}"`);
+  const from = l.opensAt === undefined || l.opensAt === null || l.opensAt === 0 ? 0 : when(l.opensAt, "request.link.opensAt");
+  if (Number(opt.claimFrom) !== from) stop(`${n} opens claims at another time than asked`);
+  if (l.closesAt === undefined) {
+    // the 7 days giftedstock.com gives from the plan's making: an hour's room either side, never a link that ends early
+    if (!(Number(opt.claimUntil) >= c.now + 7 * DAY - 3_600 && Number(opt.claimUntil) <= c.now + 7 * DAY + 3_600)) stop(`${n} closes claims at another time than the 7 days asked`);
+  } else if (l.closesAt === null || l.closesAt === 0) stop("a mystery link always ends: request.link.closesAt is a time, not null or 0");
+  else if (Number(opt.claimUntil) !== when(l.closesAt, "request.link.closesAt")) stop(`${n} closes claims at another time than asked`);
+
+  // the prizes: as many boxes as asked, the rows as asked or as giftedstock.com splits the pool
+  if (!tiers.length || tiers.length > POOL_MAX_TIERS) stop(`${n} has ${tiers.length} prize rows, not 1 to ${POOL_MAX_TIERS}`);
+  if (tiers.some((t) => t.prize === 0n || t.count === 0)) stop(`${n} has an empty prize row`);
+  const boxes = tiers.reduce((sum, t) => sum + t.count, 0);
+  if (boxes > POOL_MAX_BOXES || boxes !== Number(int(l.boxes, "request.link.boxes"))) stop(`${n} makes ${boxes} boxes, not ${l.boxes}`);
+  const got = mergeDeck(tiers.map((t) => ({ cents: Number(t.prize), count: t.count })));
+
+  // what the pool holds: each item asked once, by its ticker or address, in dollars ({ ticker, usd }, as the API takes it)
+  if (!Array.isArray(r.items) || r.items.length !== items.length) stop(`${n} holds ${items.length} tokens, not the ${r.items?.length} asked`);
+  const { symbols } = await itemFacts(c, items);
+  const unmatched = items.map((_, i) => i);
+  let usdTotal = 0n;
+  let cents = 0n;
+  const usdAsked = [];
+  const usdOf = new Map();
+  for (const want of r.items) {
+    if (want?.usd === undefined || want.amount !== undefined) stop("request.items: a mystery link's items are { ticker, usd }, dollars of each token in the whole pool");
+    const t = typeof want?.ticker === "string" ? want.ticker : typeof want?.token === "string" ? want.token : "";
+    const i = unmatched.find((k) => (isAddr(t) ? same(items[k].token, t) : same(symbols[k], t)));
+    if (i === undefined) stop(`${n} does not hold the ${clean(t, 42)} asked`);
+    unmatched.splice(unmatched.indexOf(i), 1);
+    if (!isAddr(t) && !/^(eth|usdc)$/i.test(t)) {
+      // a ticker is a stock token's 0xb2 address or a token this file pins, never a look-alike
+      const pinned = Object.entries(BASE_TOKENS).find(([k]) => same(k, t));
+      if (pinned ? !same(pinned[1], items[i].token) : !BASE_STOCK.test(items[i].token)) stop(`${n}: ${items[i].token} is not ${clean(t, 32)} on Base: a look-alike`);
+      c.review.push(`${n}: the API says ${clean(t, 32)} is ${items[i].token}: check it against a list you trust (Coinbase's tokenized stocks, the token's own site)`);
+    }
+    const asked = units(typeof want.usd === "string" ? want.usd.trim() : want.usd, 2, `request.items ${clean(t, 32)} usd`); // in cents
+    const usd = asked * 10_000n; // dollars in USDC's 6 decimals
+    cents += asked;
+    if (same(items[i].token, usdc) && items[i].amount !== usd) stop(`${n} puts other than ${want.usd} USDC in the pool`);
+    if (same(items[i].token, zeroAddress)) {
+      const eth8 = await ethPrice(c);
+      if (items[i].amount * eth8 * 100n > usd * 10n ** 20n * 103n) stop(`${n} puts ${formatUnits(items[i].amount, 18)} ETH in the pool: over 3% above the $${want.usd} asked at ETH's Chainlink price`);
+    } else if (!same(items[i].token, usdc)) usdAsked.push(clean(t, 32));
+    if (!same(items[i].token, usdc)) usdOf.set(i, usd);
+    if (!(pay === "eth" && same(items[i].token, zeroAddress))) usdTotal += usd;
+    if (items[i].amount === 0n) stop(`${n} puts no ${clean(t, 32)} in the pool`);
+  }
+  const style = typeof r.prizes === "string" ? r.prizes.trim().toLowerCase() : null;
+  if (Array.isArray(r.prizes)) {
+    const want = mergeDeck(r.prizes.map((x, i) => ({ cents: Number(units(typeof x?.usd === "string" ? x.usd.trim() : x?.usd, 2, `request.prizes[${i}].usd`)), count: Number(int(x?.count, `request.prizes[${i}].count`)) })));
+    if (JSON.stringify(want) !== JSON.stringify(got)) stop(`${n}'s prizes are ${deckWords(got)}, not the ${deckWords(want)} asked`);
+  } else if (style === "ladder" || style === "jackpot") {
+    const want = deckFor(style, boxes, Number(cents));
+    if (JSON.stringify(want) !== JSON.stringify(got)) stop(`${n}'s prizes are ${deckWords(got)}, not the ${style} of $${formatUnits(cents, 2)} over ${boxes} boxes: ${deckWords(want)}`);
+  } else stop("request.prizes is ladder, jackpot or a list of { usd, count }");
+  // the prizes share the pool's dollars exactly, as the API refuses any other
+  const prizeCents = BigInt(got.reduce((sum, x) => sum + x.cents * x.count, 0));
+  if (prizeCents !== cents) stop(`${n}'s prizes add up to $${formatUnits(prizeCents, 2)}, not the $${formatUnits(cents, 2)} the pool holds`);
+  const each = await Promise.all(items.map((it) => c.words(it.token, it.amount)));
+
+  // what pays: the router, buying with USDC or ETH, the draw fee in the budget
+  const drawFee = fees.drawFee * BigInt(boxes) * BigInt(items.length);
+  const { budget } = await poolPayment(c, { last, items, legs, fees, pay, symbols, drawFee });
+  // each item asked in dollars: its leg spends no more than those dollars, the fee and 3%; all in dollars, the whole budget
+  // no more than them, the fee and 3% and the draw fee
+  const capOf = (usd) => (usd * (10_000n + fees.fee + fees.slot) * 103n) / 1_000_000n;
+  for (const [i, usd] of usdOf) {
+    if (legs[i].maxIn > capOf(usd)) stop(`${n}, leg ${i + 1} may spend ${formatUnits(legs[i].maxIn, 6)} USDC on its ${clean(symbols[i], 32)}, over 3% above the $${formatUnits(usd, 6)} asked and the fee`);
+  }
+  if (budget > capOf(usdTotal) + drawFee) stop(`${n} may spend ${formatUnits(budget, 6)} USDC, over 3% above the dollars asked, the fee and the draw fee`);
+  c.lines.push(`${n}: each item spends no more than its dollars, the fee and 3%; the whole budget too, with the draw fee`);
+  if (usdAsked.length) c.review.push(`${n} puts ${each.join(" + ")} in the pool, priced by the API from the dollars asked (none can cost over its dollars): check none is far under them`);
+  const who = `${l.who === "anyone" ? "anyone with the link" : l.who === "verified" ? "verified wallets with the link" : "wallets on your list"} claims ${from ? `from ${new Date(from * 1000).toISOString()} ` : ""}until ${new Date(Number(opt.claimUntil) * 1000).toISOString()}`;
+  const fee = `${fees.fee} bps to the mystery link contract${fees.slot ? ` and ${fees.slot} bps app fee to the fee wallet` : ""} on top`;
+  c.lines.push(`${n}: make a mystery link of ${boxes} box${boxes === 1 ? "" : "es"} (${who}); the pool holds ${each.join(" + ")}; prizes ${deckWords(got)}; ${fee} plus a draw fee of ${formatUnits(drawFee, 6)} USDC to the fee wallet`);
+}
+
 /** A basket's code from the request: the code, or its link. */
 function basketCode(v) {
   const s = typeof v === "string" ? v.trim() : "";
@@ -1973,7 +2336,7 @@ async function main() {
   };
   const file = args[0];
   if (!file || file.startsWith("--") || !flag("wallet") || !flag("request")) {
-    console.error("usage: node verify.mjs <plan.json | -> --wallet 0xYou --request '<the JSON body you sent>' [--link-key 0x…] [--manager-pays] [--max-box-usd 25] [--offline]");
+    console.error("usage: node verify.mjs <plan.json | -> --wallet 0xYou --request '<the JSON body you sent>' [--action mystery_open] [--link-key 0x…] [--manager-pays] [--max-box-usd 25] [--offline]");
     process.exit(2);
   }
   let plan;

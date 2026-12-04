@@ -8,7 +8,9 @@
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs swap '{"from":{"chain":"base","token":"USDC"},"to":{"chain":"base","token":"NVDAc"},"amount":"2"}'
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs gift '{"items":[{"token":"NVDAc","usd":"1"}],"payWith":"USDC","link":{"boxes":3,"who":"anyone"}}'
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs basket '{"basket":"a1b2c","quantity":1,"payWith":"USDC"}'
+ *   PRIVATE_KEY=0x… node examples/giftedstock.mjs mystery '{"items":[{"ticker":"NVDAc","usd":20},{"ticker":"TSLAc","usd":5}],"prizes":"ladder","payWith":"USDC","link":{"boxes":16,"who":"anyone"}}'
  *   PRIVATE_KEY=0x… GIFT_URL='https://www.giftedstock.com/gift?batch=12#k=0x…' node examples/giftedstock.mjs claim
+ *   PRIVATE_KEY=0x… GIFT_URL='https://www.giftedstock.com/gift?pool=3#k=0x…' node examples/giftedstock.mjs claim
  *   BANKR_API_KEY=bk_… node examples/giftedstock.mjs buy '{"chain":"base","box":"normal","quantity":1,"payWith":"USDC"}' --bankr
  *
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs login                       (the agent token, 24 hours)
@@ -21,16 +23,18 @@
  *   PRIVATE_KEY=0x… node examples/giftedstock.mjs campaign '{"action":"claim","code":"a1b2c","chain":"base","campaignId":"7"}'
  *
  * Actions: buy, open, send, settle, swap, gift, basket, gift/open, gift/take-back, claim, gift/top-up
- * ('{"batchId":12,"boxes":10,"payWith":"USDC"}'); for partners and campaigns: login, logout, partner, campaign, upload,
- * call, join, basket/create. After a buy, a gift, a basket or a claim it prints the ids of the boxes made. `wallet` is filled in from the
+ * ('{"batchId":12,"boxes":10,"payWith":"USDC"}'), mystery, mystery/open ('{"ids":["7"]}'), mystery/take-back
+ * ('{"poolId":3}'); for partners and campaigns: login, logout, partner, campaign, upload, call, join, basket/create. claim
+ * takes a gift link's share URL or a mystery link's (gift?pool=). After a buy, a gift, a basket or a claim it prints the
+ * ids of the boxes made. `wallet` is filled in from the
  * key, and `skill` with this repo's version (SKILL.md rule 12). Add --yes to send without asking (only where your human
  * said so). Add --manager-pays to launch or raise for a partner your wallet only manages, paying from it (only where your
  * human said yes: its owner can cancel and take those boxes back). BASE_RPC_URL and ROBINHOOD_RPC_URL pick other RPCs,
  * MAINNET_RPC_URL and BNB_RPC_URL Ethereum's and BNB Chain's for a bridge from there (for example '{"from":{"chain":"bnb","token":"USDT"},"to":{"chain":"base","token":"USDC"},"amount":"20"}');
  * GIFTEDSTOCK_API another site to ask (an origin such as http://localhost:3000, for testing: the checks stay the same).
  *
- * The key never leaves this process: requests carry addresses and signatures only. A gift link's key is made here,
- * saved to a file only you can read before anything is sent, and only its address goes to the API.
+ * The key never leaves this process: requests carry addresses and signatures only. A gift link's or a mystery link's key
+ * is made here and saved to a file only you can read before anything is sent; only its address goes to the API.
  *
  * --bankr sends through a Bankr wallet instead (SKILL.md, "With a Bankr wallet"): the wallet is the Bankr key's EVM
  * address (GET /wallet/me), each step goes to Bankr's POST /wallet/submit as it is, and BANKR_API_KEY goes to
@@ -64,9 +68,12 @@ const API = `${SITE}/api/agent/v1`;
 const BANKR = "https://api.bankr.bot";
 
 const GIFT_BOX = PINNED[8453].giftBox;
+// the mystery link contract (its boxes) and its buy router (1.7.0)
+const POOLS = PINNED[8453].mysteryGift;
+const POOL_ROUTER = PINNED[8453].mysteryGiftRouter;
 // an ERC-721 Transfer's topic, and the contracts whose new tokens are boxes
 const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-const BOXES = new Set([PINNED[8453].normalBox, PINNED[8453].premiumBox, PINNED[8453].giftBox, PINNED[4663].normalBox, PINNED[4663].premiumBox].map(getAddress));
+const BOXES = new Set([PINNED[8453].normalBox, PINNED[8453].premiumBox, PINNED[8453].giftBox, POOLS, PINNED[4663].normalBox, PINNED[4663].premiumBox].map(getAddress));
 // the vault's own events: a new partner's id and a launched campaign's, read off your receipts (requests name them after)
 const VAULT_EVENTS = parseAbi([
   "event PartnerCreated(uint64 indexed partnerId, address indexed owner, uint256 feeUsdc, uint256 feeWei)",
@@ -93,6 +100,10 @@ const ACTIONS = {
   // more boxes on your own gift link, bought as at create
   "gift/top-up": { path: "tx/gift/top-up", plan: "gift_top_up" },
   claim: { path: "tx/gift/claim", plan: "gift_claim", gains: true },
+  // a mystery link: made with a key made here (claim takes its share URL); an open's prize comes from the drawer later
+  mystery: { path: "tx/mystery", plan: "mystery_link_create" },
+  "mystery/open": { path: "tx/mystery/open", plan: "mystery_open" },
+  "mystery/take-back": { path: "tx/mystery/take-back", plan: "mystery_take_back", gains: true },
   // partners and campaigns. The plan is the body's own `action` (verify.mjs reads it from the request)
   partner: { path: "tx/partner", plan: null },
   campaign: { path: "tx/campaign", plan: null },
@@ -112,6 +123,14 @@ const giftLog = (receipt, topic0, index) => {
   const log = receipt.logs.find((l) => getAddress(l.address) === GIFT_BOX && l.topics[0] === topic0);
   return log ? BigInt(log.topics[index]) : null;
 };
+// a mystery link's logs: the router's Bought names the new link, the contract's Claimed the box claimed and
+// OpenRequested a box opened in the same transaction
+const POOL_EVENTS = parseAbi([
+  "event Bought(uint256 indexed poolId, address indexed creator, bool paidInEth, uint256 paid, uint256 cost, uint256 change, uint256 usdcBack)",
+  "event Claimed(uint256 indexed poolId, uint256 indexed tokenId, address indexed claimer)",
+  "event OpenRequested(uint256 indexed poolId, uint256 indexed tokenId, address indexed holder, uint64 round)",
+]);
+const poolEvent = (receipt, name, from) => parseEventLogs({ abi: POOL_EVENTS, eventName: name, logs: receipt.logs }).find((l) => getAddress(l.address) === getAddress(from))?.args ?? null;
 
 const CHAINS = {
   8453: { chain: base, rpc: process.env.BASE_RPC_URL },
@@ -138,7 +157,7 @@ const bankr = flags.includes("--bankr");
 // your human said yes to paying for a launch or a raise of a partner your wallet only manages (verify.mjs)
 const managerPays = flags.includes("--manager-pays");
 if (!(action in ACTIONS) || (!NO_INPUT.has(action) && (!input || input.startsWith("--")))) {
-  fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|gift/top-up|partner|campaign|call|upload> '<json body>' [--yes] [--bankr] [--manager-pays], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr], or node examples/giftedstock.mjs login|logout [--bankr]");
+  fail("usage: node examples/giftedstock.mjs <buy|open|send|settle|swap|gift|basket|basket/create|gift/open|gift/take-back|gift/top-up|mystery|mystery/open|mystery/take-back|partner|campaign|call|upload> '<json body>' [--yes] [--bankr] [--manager-pays], GIFT_URL='<share url>' node examples/giftedstock.mjs claim [--yes] [--bankr] or node examples/giftedstock.mjs login|logout [--bankr]");
 }
 
 /** Bankr's Wallet API with the key from BANKR_API_KEY: the key goes in its header to api.bankr.bot, nowhere else. */
@@ -246,6 +265,7 @@ const pubs = Object.fromEntries(Object.entries(clients).map(([id, c]) => [id, c.
 async function check(plan, request, ctx) {
   const asked = action === "swap" ? (request.from?.chain === request.to?.chain ? "swap" : "bridge")
     : action === "gift" ? (request.link ? "gift_link_create" : "gift_create")
+    : action === "claim" && request.poolId !== undefined ? "mystery_claim"
     : ACTIONS[action].plan ?? undefined;
   const r = await verifyPlan(plan, { wallet: me(), action: asked, request, linkKeyAddress: ctx.linkKeyAddress, managerPays, clients: pubs });
   if (!r.ok) fail(r.problems.join("; "));
@@ -379,14 +399,14 @@ async function send(plan) {
   return receipts;
 }
 
-async function run(body, ctx = {}) {
-  const plan = await ask(ACTIONS[action].path, body);
+async function run(body, ctx = {}, path = ACTIONS[action].path) {
+  const plan = await ask(path, body);
   const checked = await check(plan, body, ctx);
   await confirm(plan, checked, await dryRun(plan), body);
   const receipts = await send(plan);
   // the boxes this made: every ERC-721 Transfer from nobody on a pinned box or the gift box (mystery boxes, gift boxes)
   const made = receipts.flatMap((r) => r.logs.filter((l) => l.topics[0] === TRANSFER && l.topics.length === 4 && BigInt(l.topics[1]) === 0n && BOXES.has(getAddress(l.address)))
-    .map((l) => `${l.address === GIFT_BOX || getAddress(l.address) === GIFT_BOX ? "gift box" : "box"} #${BigInt(l.topics[3])} to ${getAddress(`0x${l.topics[2].slice(26)}`)}`));
+    .map((l) => `${getAddress(l.address) === GIFT_BOX ? "gift box" : getAddress(l.address) === POOLS ? "mystery box" : "box"} #${BigInt(l.topics[3])} to ${getAddress(`0x${l.topics[2].slice(26)}`)}`));
   if (made.length) console.log(`made: ${made.join(", ")}`);
   return receipts;
 }
@@ -403,14 +423,42 @@ async function shareUrl() {
   try {
     url = new URL(raw.trim());
   } catch {
-    fail("that is not a URL (a share URL looks like https://www.giftedstock.com/gift?batch=12#k=0x…)");
+    fail("that is not a URL (a share URL looks like https://www.giftedstock.com/gift?batch=12#k=0x… or a mystery link's gift?pool=3#k=0x…)");
   }
   const batch = url.searchParams.get("batch") ?? "";
+  const pool = url.searchParams.get("pool") ?? "";
   const linkKey = url.hash.match(/k=(0x[0-9a-fA-F]{64})/)?.[1];
-  if (!/^\d{1,15}$/.test(batch) || !linkKey) fail("a share URL looks like https://www.giftedstock.com/gift?batch=12#k=0x…");
+  // a mystery link's share URL names its pool (1.7.0)
+  if (/^\d{1,15}$/.test(pool) && linkKey) return { poolId: Number(pool), linkKey };
+  if (!/^\d{1,15}$/.test(batch) || !linkKey) fail("a share URL looks like https://www.giftedstock.com/gift?batch=12#k=0x… or a mystery link's gift?pool=3#k=0x…");
   return { batchId: Number(batch), linkKey };
 }
 
+/** One box from a mystery link: the link key signs here a Claim for this wallet and this link on the mystery link
+ *  contract only and goes nowhere; the box opens as it is claimed. */
+async function claimMystery({ poolId, linkKey }) {
+  const path = "tx/mystery/claim";
+  const first = await ask(path, { wallet: me(), skill: VERSION, poolId });
+  const td = first.sign?.typedData;
+  if (
+    !td || td.primaryType !== "Claim" || Number(td.domain?.chainId) !== 8453 || getAddress(td.domain?.verifyingContract ?? zeroAddress) !== getAddress(POOLS) ||
+    getAddress(td.message?.claimer ?? zeroAddress) !== me() || String(td.message?.poolId) !== String(poolId)
+  ) fail("the claim to sign is not a Claim of this mystery link for this wallet on the mystery link contract");
+  const signature = await privateKeyToAccount(linkKey).signTypedData({
+    domain: td.domain, primaryType: "Claim", message: { poolId: BigInt(poolId), claimer: me() },
+    types: { Claim: [{ name: "poolId", type: "uint256" }, { name: "claimer", type: "address" }] },
+  });
+  const receipts = await run({ wallet: me(), skill: VERSION, poolId, signature }, {}, path);
+  const claimed = poolEvent(receipts.at(-1), "Claimed", POOLS);
+  if (!claimed) return console.log("claimed");
+  const opened = poolEvent(receipts.at(-1), "OpenRequested", POOLS);
+  console.log(opened
+    ? `claimed and opened mystery box #${claimed.tokenId}: its prize comes to this wallet once drawn, usually within a minute (${API}/mystery/${poolId}?claimer=${me()})`
+    : `claimed mystery box #${claimed.tokenId}: open it with mystery/open '{"ids":["${claimed.tokenId}"]}'`);
+}
+
+// a claim's share URL, read once: a gift link's or a mystery link's
+let link;
 if (action === "login") {
   // the sign-in for the partner routes: a message for this site and this wallet, signed here, a token for 24 hours
   const r = await fetch(`${API}/session?wallet=${address}`);
@@ -544,9 +592,11 @@ if (action === "login") {
     const made = body.action === "create" ? vaultEvent(receipts.at(-1), "PartnerCreated") : null;
     console.log(`done (${hash})${made ? `: vault partner #${made.partnerId}; register the page with POST /api/partner/create and vault: { chain, hash }` : ""}`);
   }
+} else if (action === "claim" && (link = await shareUrl()).poolId !== undefined) {
+  await claimMystery(link);
 } else if (action === "claim") {
   // the link key signs here and goes nowhere: only a Claim for this wallet, this link, on the gift box contract
-  const { batchId, linkKey } = await shareUrl();
+  const { batchId, linkKey } = link;
   const first = await ask(ACTIONS.claim.path, { wallet: me(), skill: VERSION, batchId });
   const td = first.sign?.typedData;
   if (
@@ -567,10 +617,11 @@ if (action === "login") {
   } catch {
     fail("the body must be JSON");
   }
-  // a gift link's key: made here, fresh for this link, saved before anything is sent, only its address sent
+  // a gift link's or a mystery link's key: made here, fresh for this link, saved before anything is sent, only its
+  // address sent
   let linkKey = null;
   const ctx = {};
-  if (action === "gift" && body.link) {
+  if ((action === "gift" || action === "mystery") && body.link) {
     if (body.link.linkKeyAddress) fail("leave link.linkKeyAddress out: this script makes the link's key itself");
     linkKey = generatePrivateKey();
     ctx.linkKeyAddress = privateKeyToAccount(linkKey).address;
@@ -592,7 +643,11 @@ if (action === "login") {
     const out = await res.json().catch(() => null);
     console.log(res.ok ? `basket live: ${SITE}/basket/${out?.slugs?.[0] ?? "<code>"} (${tx})` : `sent (${tx}); the site did not file it yet (${res.status}): it goes live within minutes`);
   }
-  if (linkKey) {
+  if (linkKey && action === "mystery") {
+    const made = poolEvent(receipts.at(-1), "Bought", POOL_ROUTER);
+    if (!made) fail("the mystery link was made but its pool id was not in the receipt: read it on basescan and build the URL with the saved key");
+    console.log(`\nshare URL (each wallet the link lets claim takes one box with it while boxes are left):\n${SITE}/gift?pool=${made.poolId}#k=${linkKey}`);
+  } else if (linkKey) {
     const batchId = giftLog(receipts.at(-1), BATCH_CREATED, 1);
     if (batchId === null) fail("the gift was made but its batch id was not in the receipt: read it on basescan and build the URL with the saved key");
     console.log(`\nshare URL (anyone holding it can claim while boxes are left):\n${SITE}/gift?batch=${batchId}#k=${linkKey}`);

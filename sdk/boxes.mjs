@@ -70,7 +70,7 @@ const simulated = (b, wallet, functionName, args, value) =>
 function body0(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw refuse("bad_json", "the request must be an object");
   noKeys(body, "");
-  // skill 1.6.0 or none, as the API since 1 Dec 2026: an older one is skill_too_old
+  // this skill's version or none, as the API since 1 Dec 2026: an older one is skill_too_old
   checkSkill(body.skill);
 }
 

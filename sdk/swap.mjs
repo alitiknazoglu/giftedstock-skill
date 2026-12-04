@@ -12,7 +12,7 @@
 //   and quotes and DexScreener's pair lists, as the API calls them; every v4 pool key read on your client;
 // - a bridge's quote from Relay's API, held to the same checks, with Ethereum (ETH, USDC, USDT) and BNB Chain (USDT) too,
 //   read on your `ethereum` and `bnb` clients.
-// Skill 1.6.0's alone, as the API since 1 Dec 2026: an older skill named is refused (`skill_too_old`), none named is 1.6.0.
+// This skill's version alone, as the API since 1 Dec 2026: an older skill named is refused (`skill_too_old`), none named is this one.
 import {
   decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, getAddress, hashStruct, isAddress, isHex,
   parseAbi, parseAbiParameters, parseEventLogs, slice, toFunctionSelector, toHex, zeroAddress,
@@ -724,7 +724,7 @@ async function swapPlanOf(clients, body, quoteOnly = false) {
  */
 export async function quotePlan(clients, query = {}) {
   const get = (k) => (typeof query.get === "function" ? query.get(k) : query[k]) ?? null;
-  // skill 1.6.0 or none, as every API read checks it; then the chains with /tx/swap's own refusal ("bsc" is told "bnb";
+  // this skill's version or none, as every API read checks it; then the chains with /tx/swap's own refusal ("bsc" is told "bnb";
   // review, 1 Dec 2026), `toChain` the chain a bridge goes to
   checkSkill(get("skill"));
   const chain = bridgeChainOf(get("chain") ?? "base", "chain");

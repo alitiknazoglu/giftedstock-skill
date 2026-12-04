@@ -54,7 +54,7 @@ const SKILL_REPO = "https://github.com/alitiknazoglu/giftedstock-skill";
 
 /**
  * A request's `skill`, as the agent API checks it since 1 Dec 2026 (its lib/agent/core.ts `checkSkill`): left out it is
- * this version; an older one (1.0.0 to 1.5.x) is refused with `skill_too_old`, as only this version is served; a version
+ * this version; an older one (1.0.0 to 1.6.x) is refused with `skill_too_old`, as only this version is served; a version
  * never published or a malformed one with `bad_skill`.
  */
 export function checkSkill(v) {

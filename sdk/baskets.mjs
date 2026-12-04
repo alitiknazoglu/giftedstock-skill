@@ -69,7 +69,7 @@ export async function basketBuyPlan(clients, body, { api = SITE } = {}) {
   for (const k of Object.keys(body)) {
     if (!FIELDS.has(k)) throw refuse("unknown_field", `"${k.slice(0, 40)}" is not a field here: the boxes always go to wallet, and the fee and the router are the site's own`);
   }
-  // skill 1.6.0 or none, as the API since 1 Dec 2026: an older one is skill_too_old
+  // this skill's version or none, as the API since 1 Dec 2026: an older one is skill_too_old
   checkSkill(body.skill);
   const c = clientFor(clients, "base");
   const wallet = addressOf(body.wallet, "wallet");
