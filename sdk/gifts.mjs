@@ -15,7 +15,7 @@
 // Not checked here: whether another gift link already uses the link key (the API checks it): make a fresh key for
 // every link, as the notes say.
 import { encodeEventTopics, erc20Abi, getAddress, isAddress, keccak256, namehash, parseAbi, parseAbiItem, recoverTypedDataAddress, toBytes, zeroAddress } from "viem";
-import { GiftedStockError, MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, amountOf, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noKeys, refuse, simFailure, step, units } from "./core.mjs";
+import { GiftedStockError, MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, amountOf, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noKeys, refuse, refuseBoxGift, refuseHeldBox, simFailure, step, units } from "./core.mjs";
 import { cleanNote, noteHasLink, noteRefusal } from "./note.mjs";
 import {
   GATE_LIST, GATE_SIGNED, GIFTS_V2, GIFT_TOKENS, USDC, V2_MAX_DIRECT, V2_MAX_LINK, VERIFIED_RULE, appSlot, buyable,
@@ -139,9 +139,11 @@ export function designIn(v) {
 
 // ── input ──────────────────────────────────────────────────────────────────────────────
 
-export function tokenIn(v, field) {
+export function tokenIn(v, field, what = "gift box") {
   if (typeof v !== "string" || v.length > 64) throw refuse("bad_token", `${field} must be a ticker (NVDAc, USDC, ETH) or a token address`);
   const s = v.trim();
+  // $BOX (1.8.0): giftedstock.com puts it in a box, these plans' routers can't (the API's same refusal)
+  refuseBoxGift(s, what);
   const t = /^0x[0-9a-fA-F]{40}$/.test(s) ? tokenOf(s) : GIFT_TOKENS.find((x) => x.ticker.toLowerCase() === s.toLowerCase());
   if (!t) {
     const near = GIFT_TOKENS.find((x) => x.ticker.toLowerCase() === `${s.toLowerCase()}c`);
@@ -862,6 +864,8 @@ export async function giftTopUpPlan(clients, body, { api = SITE } = {}) {
     if (priced) heldEarly = await refuseClearlyShort(c, owner, payWith, m, "top up", { usd6: BigInt(Math.floor(usd * 1e6)) });
   }
   if (m.paused) throw refuse("paused", "new gifts are paused right now", 409);
+  // a link holding $BOX (1.8.0), made on giftedstock.com: topped up there
+  refuseHeldBox(items.map((i) => i.token), "gift link", "https://www.giftedstock.com/gift");
   const slot = appSlot(m);
   for (const it of items) {
     const t = tokenOf(it.token)?.ticker ?? "a token";

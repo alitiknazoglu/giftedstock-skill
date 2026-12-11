@@ -4,7 +4,7 @@
 import { decodeEventLog, encodePacked, erc20Abi, keccak256, parseAbi, parseAbiItem } from "viem";
 import { MONEY, PINNED } from "../verify.mjs";
 import * as D from "./data/swap.mjs";
-import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
+import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, refuseTokenBox, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
 
 const PARAMS = "(address money, address randomness, address ethUsdFeed, address treasury, address feeWallet, address module, uint16 feeBps, uint16 jackpotBps, bool mintStopped, bool paused, uint64 basePrice, uint64 openFeeUsd, uint16 currentConfigId, uint256 configCount, uint256 nextTokenId, uint256 nextBatchId, uint256 sealedCount, uint256 pendingBatches, uint256 jackpotPot, uint256 price, uint256 jackpotPrize, uint64 minVaultUsd)";
 const CARD = "(uint8 status, uint8 stockId, uint16 configId, uint64 prizeUsd, uint96 units, uint32 mintedAt, uint32 openedAt)";
@@ -51,6 +51,8 @@ const where = (chain) => (chain === "base" ? "Base" : "Robinhood Chain");
 /** A box: its chain, address, reader and calls. */
 function boxOf(clients, chainV, kindV) {
   if (chainV !== "base" && chainV !== "robinhood") throw refuse("bad_chain", 'chain must be "base" or "robinhood"');
+  // the $BOX box (1.8.0): giftedstock.com's alone, as the API answers it
+  refuseTokenBox(kindV);
   if (kindV !== "normal" && kindV !== "premium") throw refuse("bad_box", 'box must be "normal" or "premium"');
   const id = chainV === "base" ? 8453 : 4663;
   return {

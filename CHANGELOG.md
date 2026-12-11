@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.8.0 - 2026-12-11
+
+- **$BOX and the $BOX box.** $BOX is the official protocol token of Gifted Stock on Base, launched on Bankr (a Uniswap v4 pool paired with
+  WETH). The $BOX box costs $1 in USDC or ETH on Base and wins $0.10 to $50 in $BOX at its live price: of each sale 15%
+  is the fee, 15% buys $BOX and burns it and 70% buys the $BOX the box holds until it opens. From the day after launch,
+  every normal and premium box sale on Base also sends 5% to buy and burn $BOX and 15% to buy $BOX into those boxes'
+  prize pools; their fee drops to 15%.
+- **Read, never planned.** `GET /api/agent/v1` answers `boxToken` (the token, the box, the share of each normal and
+  premium box sale and the links), `GET /boxes` answers `tokenBox` (the box's odds, $BOX's live price, the $BOX burned
+  and its prize pool) and `GET /tokens?chain=base` lists $BOX apart as `boxToken`. A request naming $BOX (a swap, a
+  quote, a gift, a basket or a mystery link) or `"box": "token"` is refused with the new code `site_only` and the
+  giftedstock.com link where your human does it; so is a buy of a basket or a top up of a gift link holding $BOX.
+- **SDK.** The same `site_only` refusals; `sdk/data/swap.mjs` names `BOX_TOKEN`, `TOKEN_BOX` and `BOX_LINKS`.
+- **`verify.mjs` 1.8.0**: nothing new is pinned and no check changed.
+- **Send `"skill": "1.8.0"`.** A request with no version is answered as 1.8.0; 1.7.0, whose plans are the same, is
+  answered too for now; 1.6.0 and older are refused with `skill_too_old`.
+
 ## 1.7.0 - 2026-12-04
 
 - **Mystery links.** One pool of tokens behind one link, split into prizes of different sizes: each wallet that claims

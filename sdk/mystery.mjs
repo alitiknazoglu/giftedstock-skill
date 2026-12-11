@@ -396,7 +396,7 @@ function itemsIn(v) {
     const o = obj(x, `items[${i}]`);
     for (const k of Object.keys(o)) if (!["ticker", "token", "usd"].includes(k)) throw refuse("bad_items", `items[${i}] has no field ${k.slice(0, 40)}: each is { ticker, usd }`);
     if ((o.ticker === undefined) === (o.token === undefined)) throw refuse("bad_items", `items[${i}] takes ticker (or token), one of them`);
-    const t = tokenIn(o.ticker ?? o.token, `items[${i}].${o.ticker !== undefined ? "ticker" : "token"}`);
+    const t = tokenIn(o.ticker ?? o.token, `items[${i}].${o.ticker !== undefined ? "ticker" : "token"}`, "mystery link");
     if (o.usd === undefined) throw refuse("bad_items", `items[${i}] needs usd: dollars of ${t.ticker} in the whole pool`);
     return { t, cents: centsOf(o.usd, `items[${i}].usd`) };
   });

@@ -43,6 +43,10 @@
  * slot as a gift's, the draw fee the contract's own now; a claim, an open (`--action mystery_open`: its request is a gift
  * open's) and a take back to your own wallet. Requests carry 1.7.0.
  *
+ * 1.8.0: $BOX (the Gifted Stock token on Base) and the $BOX box, read and linked by the API, never planned: nothing new is
+ * pinned and no check changed. A plan for either would target a contract this file does not pin: it stops. Requests
+ * carry 1.8.0.
+ *
  * 29 Nov 2026 (security review): a token named by its ticker must be a real stock token (Base: the 0xb2 address every
  * tokenized stock has, or a token's pinned address; Robinhood Chain: Robinhood's stock token beacon) or the plan stops; a
  * bridge's payout is held to 1:1 (money for money, ETH for ETH) or ETH's Chainlink price, less the bridge's limit, never
@@ -62,7 +66,7 @@ import {
 } from "viem";
 import { formatAbiItem } from "viem/utils";
 
-export const VERSION = "1.7.0";
+export const VERSION = "1.8.0";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.

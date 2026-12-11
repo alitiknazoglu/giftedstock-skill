@@ -6,7 +6,7 @@
 // A new basket is made by Gifted Stock: making one reserves its code and record there, so basketCreatePlan asks
 // POST /api/agent/v1/tx/basket/create with your agent token and returns that plan as it comes.
 import { erc20Abi, getAddress, keccak256, toBytes, zeroAddress } from "viem";
-import { addressOf, amountOf, checkSkill, api as askApi, clientFor, intOf, noKeys, refuse, simFailure, step, units } from "./core.mjs";
+import { addressOf, amountOf, checkSkill, api as askApi, clientFor, intOf, noKeys, refuse, refuseHeldBox, simFailure, step, units } from "./core.mjs";
 import {
   GIFTS_V2, TOTAL_FEE_BPS, USDC, appSlot, buyable, feeSummary, giftCalls, gifts, heldShown, iso, itemOut, needs, noteHash,
   PriceMoved, priceOf, quoteRefusal, readMarket, refuseClearlyShort, short, simulated, tokenOf, unitsOfUsd, usdSum,
@@ -101,6 +101,8 @@ export async function basketBuyPlan(clients, body, { api = SITE } = {}) {
   if (m.paused) throw refuse("paused", "new gifts are paused right now", 409);
   const boxUsdc = BigInt(b.boxUsdc);
   const stocks = b.stocks.map((x) => ({ token: getAddress(x.token), ticker: x.ticker, bps: Number(x.bps) }));
+  // a basket holding $BOX (1.8.0), made on giftedstock.com: bought there
+  refuseHeldBox(stocks.map((x) => x.token), "basket", `${SITE}/basket/${code}`);
   let items;
   try {
     items = boxItems(stocks, boxUsdc, m);

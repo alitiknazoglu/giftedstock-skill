@@ -7,6 +7,7 @@ import {
   MethodNotSupportedRpcError, RpcRequestError, concatHex, encodeFunctionData, formatEther, getAddress, isAddress,
 } from "viem";
 import { BUILDER_SUFFIX, VERSION } from "../verify.mjs";
+import { BOX_LINKS, BOX_TOKEN } from "./data/swap.mjs";
 
 /** The skill version these plans are built for: the same as verify.mjs's. */
 export const SDK_VERSION = VERSION;
@@ -24,6 +25,36 @@ export class GiftedStockError extends Error {
   }
 }
 export const refuse = (code, message, status = 400) => new GiftedStockError(code, message, status);
+
+/**
+ * $BOX (1.8.0): "$BOX" or "BOX" (any case) or its address once data/swap.mjs names it. Neither $BOX nor the $BOX box is
+ * planned here or by the API: a request naming either is refused with `site_only` and the giftedstock.com link, in the
+ * API's words (its lib/agent/box-token.ts).
+ */
+export function namesBoxToken(raw) {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  return /^\$?box$/i.test(s) || (!!BOX_TOKEN && s.toLowerCase() === BOX_TOKEN.toLowerCase());
+}
+/** A swap or quote naming $BOX: the Swap tab's link. */
+export function refuseBoxSwap(raw) {
+  if (namesBoxToken(raw)) throw refuse("site_only", `$BOX trades on the Swap tab, not through this API yet: ${BOX_LINKS.swap} (ETH or USDC, 1%). Your human opens it, connects their own wallet and signs there`);
+}
+/** $BOX in a gift box, a basket or a mystery link: the routers these plans pay through can't buy it. */
+export function refuseBoxGift(raw, what) {
+  if (namesBoxToken(raw)) throw refuse("site_only", `$BOX can't go in a ${what} made through this API: its router can't buy $BOX. Make it on giftedstock.com instead`);
+}
+/** A basket or a gift link made on giftedstock.com holding $BOX, bought or topped up here: done where it was made. */
+export function refuseHeldBox(tokens, what, url) {
+  if (!BOX_TOKEN || !tokens.some((t) => String(t).toLowerCase() === BOX_TOKEN.toLowerCase())) return;
+  throw refuse("site_only", `this ${what} holds $BOX, which this API's router can't buy: your human does it on giftedstock.com: ${url}`);
+}
+/** The $BOX box as a request's `box` ("token", "box" or "$box"): its page. */
+export function refuseTokenBox(kind) {
+  if (typeof kind === "string" && /^(token|\$?box)$/i.test(kind.trim())) {
+    throw refuse("site_only", `the $BOX box is bought, opened and sent on giftedstock.com, not through this API yet: ${BOX_LINKS.tokenBox}. Your human opens it, connects their own wallet and signs there. GET /api/agent/v1/boxes answers its price and odds (tokenBox)`);
+  }
+}
 
 /** One unsigned transaction of a plan, as the agent API writes it: Base calls carry the builder code after their data. */
 export function step(chain, { to, abi, functionName, args, value }, description) {

@@ -216,3 +216,15 @@ export const BRIDGE_TOKENS = [
 /** The least that bridges out of Ethereum, in dollars (skill 1.6.0): its network fee makes less pointless. */
 export const ETHEREUM_MIN_USD = 10;
 export const ETH_USDT = "0xdAC17F958D2ee523a2206206994597C13D831ec7";
+
+// ── $BOX (1.8.0): the official protocol token of Gifted Stock on Base and the $BOX box, $1 in USDC or ETH, winning $0.10 to $50 in $BOX ──
+// Never planned here or by the API (it answers `site_only` with these links): the box and the router $BOX trades through
+// are pinned nowhere in verify.mjs. The SDK refuses a request naming either with the same code and link.
+// $BOX's address on Base (launched 11 Dec 2026)
+export const BOX_TOKEN = "0xD97aa2D0BcEe6a5461552E50bF5f1fd12a72B0C5";
+// the $BOX box's address on Base (deployed 11 Dec 2026)
+export const TOKEN_BOX = "0xbfF6718Ee016fdA39Be529c0C29b649DAb561c98";
+export const BOX_LINKS = {
+  tokenBox: "https://www.giftedstock.com/box",
+  swap: "https://www.giftedstock.com/swap?chain=base&sell=ETH&buy=BOX",
+};

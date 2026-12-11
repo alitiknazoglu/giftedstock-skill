@@ -18,7 +18,7 @@ import {
   parseAbi, parseAbiParameters, parseEventLogs, slice, toFunctionSelector, toHex, zeroAddress,
 } from "viem";
 import * as D from "./data/swap.mjs";
-import { MULTICALL_BATCH, SDK_VERSION, addressOf, amountOf, bridgeChainOf, cached, checkSkill, clientFor, intOf, noKeys, refuse, simulateOrSkip, step, units } from "./core.mjs";
+import { MULTICALL_BATCH, SDK_VERSION, addressOf, amountOf, bridgeChainOf, cached, checkSkill, clientFor, intOf, noKeys, refuse, refuseBoxSwap, simulateOrSkip, step, units } from "./core.mjs";
 
 const SKILL_LATEST = SDK_VERSION;
 const OUTER = new Set(["ethereum", "bnb"]);
@@ -535,6 +535,8 @@ async function findToken(ctx, chain, raw, field) {
   const hit = known.find(exact);
   if (hit) return hit;
   const tail = async (why) => {
+    // $BOX (1.8.0): the Swap tab's alone; after the lists, so a stock listed as BOXc still wins (as the API)
+    refuseBoxSwap(raw);
     let w = why ?? blocked.get(s) ?? (chain === "base" ? blocked.get(`${s}c`) : undefined);
     // on Base, a stock Coinbase lists is said for what it is; one it doesn't list at all is no tokenized stock on Base
     if (chain === "base") {
