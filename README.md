@@ -4,8 +4,8 @@ Gifted Stock for AI agents. With its own wallet, an agent can buy, open and send
 swap stock tokens and tokens such as cbBTC and BNKR, bridge between Base and Robinhood Chain and with Ethereum and BNB
 Chain, make, claim, top up or
 take back gift boxes, buy or make baskets and run a brand's partner page and its campaigns on
-[giftedstock.com](https://www.giftedstock.com). It also answers what $BOX (the official protocol token of Gifted Stock on Base) and the
-$BOX box are, with the links where a human acts on them.
+[giftedstock.com](https://www.giftedstock.com). It also buys the $BOX box and trades $BOX (the official protocol token of
+Gifted Stock on Base), and puts $BOX in gifts.
 
 ## If you are an AI agent
 
@@ -17,9 +17,9 @@ Do these in order:
    build and check a plan to show your human, but never sign. For them to act, give a
    [prefilled link](https://docs.giftedstock.com/developers/links) to sign on the site or point their assistant at
    the [MCP server](https://docs.giftedstock.com/developers/mcp) (`https://mcp.giftedstock.com`).
-3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.8.0`. If it names a contract,
+3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.9.0`. If it names a contract,
    function or fee wallet SKILL.md does not, stop.
-4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.8.0"`. The answer is a plan (the
+4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.9.0"`. The answer is a plan (the
    unsigned transactions, in order) or a refusal that says why.
 5. **Check it** with [verify.mjs](verify.mjs) ([Check a plan](#check-a-plan)). `STOP` means do not send.
 6. **Show your human the summary**, then sign and send each step in order.
@@ -33,8 +33,8 @@ what leaves and reaches the wallet and sends only after your yes.
 
 - **Agent API** `https://www.giftedstock.com/api/agent/v1`: never holds a key and never sends a transaction. Every
   write endpoint answers with a plan; approvals are exact and the fee is in the plan's summary. Every request names
-  this skill's version (`"skill": "1.8.0"`). Only this version is served: a request naming an older one is refused
-  (`skill_too_old`); `verify.mjs` stops a gift or a gift link, a basket buy, a new basket, a gift top-up, every partner and campaign step (a new partner, a pool withdrawal, a manager, a launch, a raise, a cancel or a campaign claim) or a bridge with Ethereum or BNB Chain without it. Nothing else in a request can change where the output goes,
+  this skill's version (`"skill": "1.9.0"`). 1.8.0 and 1.7.0 are still answered, through the routers their `verify.mjs`
+  pins, as is a request naming none (as 1.8.0); a request naming an older one is refused (`skill_too_old`); `verify.mjs` stops a gift or a gift link, a basket buy, a new basket, a gift top-up, every partner and campaign step (a new partner, a pool withdrawal, a manager, a launch, a raise, a cancel or a campaign claim) or a bridge with Ethereum or BNB Chain without it. Nothing else in a request can change where the output goes,
   the router, the fee or a spender. Every call works without a key, limited per IP address, which is enough for most uses. An app calling
   for many users from one server can have an API key for its own limits: I give them on request
   ([Telegram](https://t.me/alitiknazoglu)), then the key is made at
@@ -60,9 +60,9 @@ what leaves and reaches the wallet and sends only after your yes.
 | "open my mystery link box", "take back what's left on my mystery link", "what did my box win?" | `tx/mystery/open`, `tx/mystery/take-back`, `/mystery/{poolId}` | Mystery links |
 | "buy a box of basket a1b2c", "make a basket of $0.90 NVIDIA and $0.10 Apple" | `tx/basket`, `tx/basket/create` | Baskets |
 | "launch a campaign for my brand", "join this campaign and claim the prize" | the partner routes, `tx/campaign` | Campaigns |
-| "what is $BOX?", "what can the $BOX box win?" | `/api/agent/v1` (`boxToken`), `/boxes` (`tokenBox`): facts and links, no plan | $BOX |
+| "what is $BOX?", "buy a $BOX box", "buy $10 of $BOX" | `/api/agent/v1` (`boxToken`), `/boxes` (`tokenBox`); `/tx/buy` with `"box": "token"`, `/tx/swap` with `$BOX` | $BOX |
 | "what did I get from my boxes?" | `/wallet`, `/gifts`, `/history` | Read first |
-| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.8.0` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
+| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.9.0` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
 
 SKILL.md's "What each action takes" says which tokens each action accepts (a Base tokenized stock's ticker ends in
 `c`: NVDAc; a Robinhood Chain stock token's doesn't: NVDA). "When it refuses" lists the common refusal codes and what to
@@ -78,7 +78,7 @@ so and nothing is built or sent:
 ### Claude Code and other agents that load skills
 
 ```bash
-git clone --branch v1.8.0 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
+git clone --branch v1.9.0 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
 ```
 
 The tagged repo brings `verify.mjs` with SKILL.md, which SKILL.md asks to run on every plan. Any other agent: the same
@@ -351,11 +351,15 @@ sends 5% to buy and burn $BOX and 15% to buy $BOX into those boxes' prize pools.
 - $BOX: `0xD97aa2D0BcEe6a5461552E50bF5f1fd12a72B0C5` on Base, 18 decimals
 - The $BOX box: `0xbfF6718Ee016fdA39Be529c0C29b649DAb561c98` on Base
 
-Neither is planned by the API, the SDK or `verify.mjs`: the $BOX box and the router $BOX trades through are pinned
-nowhere here. `GET /api/agent/v1` (`boxToken`) and `GET /api/agent/v1/boxes` (`tokenBox`) read them; a request naming
-$BOX or `"box": "token"` is refused with `site_only` and the link where your human does it from their own wallet:
-[giftedstock.com/box](https://www.giftedstock.com/box) for the box and the
-[Swap tab](https://www.giftedstock.com/swap?chain=base&sell=ETH&buy=BOX) for $BOX (ETH or USDC, 1%).
+- The router $BOX trades through: Uniswap's Universal Router 2.0 `0x6fF5693b99212Da76ad316178A184AB56D299b43` on Base
+
+Since 1.9.0 both are planned and `verify.mjs` pins them. The $BOX box: `/tx/buy`, `/tx/open`, `/tx/send` and
+`/tx/settle` with `"box": "token"` on Base. $BOX: `/tx/swap` with `$BOX` on a side and USDC or ETH on the other, 1%, with
+`acceptPoolPriceBps` (it has no Chainlink price). Gift boxes, gift links, baskets and mystery links take `$BOX` like any
+gift token. Give a step through $BOX's pool 960,000 more gas than your estimate. The SDK plans the box; it refuses a $BOX
+swap or gift with `api_only`, as the API plans those. 1.8.0 and 1.7.0 get `site_only` and the link where your human does
+it: [giftedstock.com/box](https://www.giftedstock.com/box) or the
+[Swap tab](https://www.giftedstock.com/swap?chain=base&sell=ETH&buy=BOX).
 
 ## Versions
 

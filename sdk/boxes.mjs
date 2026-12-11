@@ -4,7 +4,7 @@
 import { decodeEventLog, encodePacked, erc20Abi, keccak256, parseAbi, parseAbiItem } from "viem";
 import { MONEY, PINNED } from "../verify.mjs";
 import * as D from "./data/swap.mjs";
-import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, refuseTokenBox, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
+import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, namesTokenBox, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
 
 const PARAMS = "(address money, address randomness, address ethUsdFeed, address treasury, address feeWallet, address module, uint16 feeBps, uint16 jackpotBps, bool mintStopped, bool paused, uint64 basePrice, uint64 openFeeUsd, uint16 currentConfigId, uint256 configCount, uint256 nextTokenId, uint256 nextBatchId, uint256 sealedCount, uint256 pendingBatches, uint256 jackpotPot, uint256 price, uint256 jackpotPrize, uint64 minVaultUsd)";
 const CARD = "(uint8 status, uint8 stockId, uint16 configId, uint64 prizeUsd, uint96 units, uint32 mintedAt, uint32 openedAt)";
@@ -51,20 +51,25 @@ const where = (chain) => (chain === "base" ? "Base" : "Robinhood Chain");
 /** A box: its chain, address, reader and calls. */
 function boxOf(clients, chainV, kindV) {
   if (chainV !== "base" && chainV !== "robinhood") throw refuse("bad_chain", 'chain must be "base" or "robinhood"');
-  // the $BOX box (1.8.0): giftedstock.com's alone, as the API answers it
-  refuseTokenBox(kindV);
-  if (kindV !== "normal" && kindV !== "premium") throw refuse("bad_box", 'box must be "normal" or "premium"');
+  // 1.9.0: the $BOX box on Base ("token", "box" or "$box"), the premium box's calls (the API's lib/agent/boxes.ts)
+  const token = namesTokenBox(kindV);
+  if (token && chainV !== "base") throw refuse("bad_box", 'the $BOX box is on Base: chain "base"');
+  if (!token && kindV !== "normal" && kindV !== "premium") throw refuse("bad_box", 'box must be "normal", "premium" or "token" (the $BOX box, Base)');
   const id = chainV === "base" ? 8453 : 4663;
   return {
     chain: chainV,
-    kind: kindV,
-    address: PINNED[id][kindV === "premium" ? "premiumBox" : "normalBox"],
+    kind: token ? "token" : kindV,
+    // what a step or a refusal calls it, as the API does
+    label: token ? "$BOX" : kindV,
+    address: PINNED[id][token ? "tokenBox" : kindV === "premium" ? "premiumBox" : "normalBox"],
     read: clientFor(clients, chainV),
     abi: chainV === "base" ? BASE_ABI : RH_ABI,
     money: { symbol: MONEY[id].symbol, address: MONEY[id].address },
   };
 }
 
+/** The $BOX box's sale swaps into $BOX through its Bankr pool, which may do its own work inside the swap (the API's note). */
+const tokenGasNote = (b) => (b.kind === "token" ? ["the $BOX box swaps the sale into $BOX through its Bankr pool: give the buy step 960,000 more gas than your estimate (unused gas is not charged)"] : []);
 const boxRefusal = (name) => refuse("would_revert", name ? `the box refuses this: ${name}` : "the box refuses this call right now");
 const simulated = (b, wallet, functionName, args, value) =>
   simulateOrRefuse(() => b.read.simulateContract({ address: b.address, abi: b.abi, functionName, args, account: wallet, value }), boxRefusal);
@@ -85,10 +90,10 @@ export async function buyPlan(clients, body) {
   const payWith = body.payWith ?? "ETH";
   if (payWith !== "ETH" && payWith !== b.money.symbol) throw refuse("bad_pay", `payWith must be "ETH" or "${b.money.symbol}" on this chain`);
   const p = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "params" });
-  if (p.paused || p.mintStopped) throw refuse("not_on_sale", `the ${b.kind} box on ${b.chain} is not selling right now`, 409);
-  const name = `${qty} ${b.kind} ${qty === 1n ? "box" : "boxes"}`;
+  if (p.paused || p.mintStopped) throw refuse("not_on_sale", `the ${b.label} box on ${b.chain} is not selling right now`, 409);
+  const name = `${qty} ${b.label} ${qty === 1n ? "box" : "boxes"}`;
   const usd = p.price * qty;
-  const notes = [`the new boxes' ids: the Transfer events of ${b.address} to the wallet in the receipt, or GET /api/agent/v1/wallet/${wallet}`];
+  const notes = [`the new boxes' ids: the Transfer events of ${b.address} to the wallet in the receipt, or GET /api/agent/v1/wallet/${wallet}`, ...tokenGasNote(b)];
   if (payWith === "ETH") {
     const cost = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "mintPriceWei", args: [qty] });
     if (cost === 0n) throw refuse("eth_price_unavailable", `the ETH price is not available right now; pay with ${b.money.symbol} or try again shortly`, 503);
@@ -112,7 +117,7 @@ export async function buyPlan(clients, body) {
   ]);
   if (have < usd) throw refuse("insufficient_funds", `the wallet has ${money6(have)} ${b.money.symbol}; ${name} cost ${money6(usd)}`);
   const steps = [];
-  if (allowed < usd) steps.push(step(b.chain, { to: b.money.address, abi: erc20Abi, functionName: "approve", args: [b.address, usd] }, `approve exactly ${money6(usd)} ${b.money.symbol} for the ${b.kind} box`));
+  if (allowed < usd) steps.push(step(b.chain, { to: b.money.address, abi: erc20Abi, functionName: "approve", args: [b.address, usd] }, `approve exactly ${money6(usd)} ${b.money.symbol} for the ${b.label} box`));
   steps.push(step(b.chain, { to: b.address, abi: b.abi, functionName: "mint", args: [qty] }, `buy ${name} with ${b.money.symbol}`));
   return { action: "buy", chain: b.chain, steps, summary: { box: b.kind, quantity: Number(qty), priceUsd: money6(p.price), totalUsd: money6(usd), payWith: b.money.symbol }, notes };
 }
@@ -178,7 +183,7 @@ export async function openPlan(clients, body, { api = SITE } = {}) {
     } catch (e) {
       // a paused box is named before the ids, as the API names it
       const p = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "params" }).catch(() => null);
-      if (p?.paused) throw refuse("paused", `the ${b.kind} box on ${b.chain} is paused`, 409);
+      if (p?.paused) throw refuse("paused", `the ${b.label} box on ${b.chain} is paused`, 409);
       throw e;
     }
   }
@@ -193,9 +198,9 @@ export async function openPlan(clients, body, { api = SITE } = {}) {
   const [p, ...rest] = res;
   const feeRes = rest.pop();
   if (p.status !== "success") throw simFailure(p.error);
-  if (p.result.paused) throw refuse("paused", `the ${b.kind} box on ${b.chain} is paused`, 409);
+  if (p.result.paused) throw refuse("paused", `the ${b.label} box on ${b.chain} is paused`, 409);
   const kept = sealedIn(rest, wallet, ids, all).slice(0, MAX);
-  if (all && !kept.length) throw refuse("nothing_to_open", `this wallet holds no sealed ${b.kind} box on ${b.chain === "base" ? "Base" : "Robinhood Chain"}`, 404);
+  if (all && !kept.length) throw refuse("nothing_to_open", `this wallet holds no sealed ${b.label} box on ${b.chain === "base" ? "Base" : "Robinhood Chain"}`, 404);
   ids = kept;
   let quoted = feeRes.status === "success" ? feeRes.result : null;
   // Robinhood Chain's fee is by count: read again when some listed boxes were left out
@@ -209,11 +214,11 @@ export async function openPlan(clients, body, { api = SITE } = {}) {
   return {
     action: "open",
     chain: b.chain,
-    steps: [step(b.chain, { to: b.address, abi: b.abi, functionName: "open", args: [ids], value: fee }, `open ${n} ${b.kind} ${n === 1 ? "box" : "boxes"}`)],
+    steps: [step(b.chain, { to: b.address, abi: b.abi, functionName: "open", args: [ids], value: fee }, `open ${n} ${b.label} ${n === 1 ? "box" : "boxes"}`)],
     summary: {
       box: b.kind,
       ids: ids.map(String),
-      ...(all ? { chosen: `every sealed ${b.kind} box this wallet holds on ${b.chain === "base" ? "Base" : "Robinhood Chain"}, up to ${MAX}` } : {}),
+      ...(all ? { chosen: `every sealed ${b.label} box this wallet holds on ${b.chain === "base" ? "Base" : "Robinhood Chain"}, up to ${MAX}` } : {}),
       openFeeSent: eth(fee),
       change: "the box sends back what is over the fee",
     },
@@ -268,7 +273,7 @@ export async function sendPlan(clients, body) {
   return {
     action: "send",
     chain: b.chain,
-    steps: [step(b.chain, { to: b.address, abi: b.abi, functionName: "sendCards", args: [to, ids] }, `send ${n} sealed ${b.kind} ${n === 1 ? "box" : "boxes"} to ${to}`)],
+    steps: [step(b.chain, { to: b.address, abi: b.abi, functionName: "sendCards", args: [to, ids] }, `send ${n} sealed ${b.label} ${n === 1 ? "box" : "boxes"} to ${to}`)],
     summary: { box: b.kind, ids: ids.map(String), to, received: "the boxes arrive sealed; the receiver opens them and keeps what is inside" },
     ...(noChecksum(body.to) || unchecked
       ? {
@@ -285,7 +290,7 @@ const NO_STOCK = 255;
 const STOCK_DECIMALS_ABI = parseAbi(["function stockDecimalsOf(uint8 stockId) view returns (uint8)"]);
 const VAULT_ABI = parseAbi(["function vaultOf(uint8 stockId) view returns (address token,address feed,uint16 weight,bool active,bool removed)"]);
 /** A box's card picture, the one its token's metadata names. */
-const cardImage = (chain, kind, id) => (chain === "base" ? `${SITE}/api/${kind === "premium" ? "premium" : "normal"}/card/${id}` : `${SITE}/api/robinhood/${kind}/card/${id}`);
+const cardImage = (chain, kind, id) => (chain === "base" ? `${SITE}/api/${kind === "token" ? "token-box" : kind === "premium" ? "premium" : "normal"}/card/${id}` : `${SITE}/api/robinhood/${kind}/card/${id}`);
 /** A Base box stock's ticker: the site's own name for a Coinbase stock or an index token, else the token's symbol(). */
 async function tickerOf(b, stockId) {
   const [token] = await b.read.readContract({ address: b.address, abi: VAULT_ABI, functionName: "vaultOf", args: [stockId] });
@@ -491,7 +496,7 @@ export async function settlePlan(clients, body) {
       throw refuse("payout_blocked", "a stock in this batch cannot be sent right now: settling it yourself would forfeit those prizes, while Gifted Stock waits and pays them once that stock is switched off. Read the box again later; send again with \"acceptForfeit\": true only if your user accepts losing them", 409);
     }
   };
-  const what = `${n} ${b.kind} ${n === 1 ? "box" : "boxes"}`;
+  const what = `${n} ${b.label} ${n === 1 ? "box" : "boxes"}`;
   const summary = { box: b.kind, batchId: String(batchId), ids: ids.map(String), openedAt: iso(batch.requestedAt) };
   if (b.chain === "base" && !batch.revealed) {
     if (now < batch.requestedAt + WEEK) throw refuse("too_early", `no random number has come for this batch yet. Pyth answers within seconds and Gifted Stock retries; if none comes, the boxes may be returned to sealed from ${iso(batch.requestedAt + WEEK)}`, 409);

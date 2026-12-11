@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.9.0 - 2026-12-12
+
+- **The site's routers.** Gifts, gift link top ups and baskets go through gift router v3
+  (`0xDa460Ede0249f7310a3a45E85f1B9D390c92e92E`) and mystery links through the mystery gift router v2
+  (`0x89Afdd6b55c5929d790DC6Cb4f167307af415B28`), the routers giftedstock.com pays through since 11 Dec 2026. Each takes
+  the same calls as the router before it, so a plan's steps, fields and checks are unchanged; only these two addresses are.
+- **$BOX through the API.** The $BOX box is bought, opened, sent and settled like the other boxes with `"box": "token"`
+  on Base. $BOX trades for USDC or ETH on Base through `POST /tx/swap`, 1%, as the Swap tab trades it: Uniswap's
+  Universal Router 2.0 (`0x6fF5693b99212Da76ad316178A184AB56D299b43`) through Permit2, USDC through the USDC/WETH 0.05%
+  pool, then $BOX's own Bankr pool. It has no Chainlink price, so a plan needs `acceptPoolPriceBps`. Gift boxes, gift
+  links, baskets and mystery links take `$BOX` like any gift token. Give a step through $BOX's pool 960,000 more gas than
+  your estimate: Bankr's pool may do its own work inside the swap.
+- **`verify.mjs` 1.9.0** pins the two routers, the $BOX box (`tokenBox`), the $BOX router (`boxSwapRouter`) and $BOX itself,
+  and checks a $BOX swap's four router commands: Permit2 takes exactly the amount asked, the v4 hop is $BOX's pool only,
+  the 1% fee goes to the fee wallet and the rest comes to you with the minimum. A $BOX swap through any other router or
+  pool is refused. No other check changed.
+- **The SDK** plans the $BOX box. A $BOX swap and $BOX in gifts are refused with `api_only`: the API plans them.
+- **Send `"skill": "1.9.0"`.** 1.8.0 and 1.7.0 are still answered, through gift router v2 (`0x60C5…c439`) and the first
+  mystery gift router (`0xDfA0…7D66`) their `verify.mjs` pins, so an agent or app on them keeps working. A request naming
+  no version is answered as 1.8.0. 1.8.0 and 1.7.0 still get `site_only` for $BOX and the $BOX box, with the link. 1.6.0
+  and older are refused with `skill_too_old`.
+
 ## 1.8.0 - 2026-12-11
 
 - **$BOX and the $BOX box.** $BOX is the official protocol token of Gifted Stock on Base, launched on Bankr (a Uniswap v4 pool paired with

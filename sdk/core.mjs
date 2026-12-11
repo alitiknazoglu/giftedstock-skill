@@ -27,9 +27,9 @@ export class GiftedStockError extends Error {
 export const refuse = (code, message, status = 400) => new GiftedStockError(code, message, status);
 
 /**
- * $BOX (1.8.0): "$BOX" or "BOX" (any case) or its address once data/swap.mjs names it. Neither $BOX nor the $BOX box is
- * planned here or by the API: a request naming either is refused with `site_only` and the giftedstock.com link, in the
- * API's words (its lib/agent/box-token.ts).
+ * $BOX: "$BOX" or "BOX" (any case) or its address once data/swap.mjs names it. 1.9.0: the $BOX box is planned here as the
+ * other boxes are (boxes.mjs, box "token"). $BOX swaps and $BOX in gifts, baskets and mystery links are planned by the API
+ * with skill 1.9.0, not here yet: refused with `api_only` and the API route; check the API's plan with verify.mjs.
  */
 export function namesBoxToken(raw) {
   if (typeof raw !== "string") return false;
@@ -38,18 +38,20 @@ export function namesBoxToken(raw) {
 }
 /** A swap or quote naming $BOX: the Swap tab's link. */
 export function refuseBoxSwap(raw) {
-  if (namesBoxToken(raw)) throw refuse("site_only", `$BOX trades on the Swap tab, not through this API yet: ${BOX_LINKS.swap} (ETH or USDC, 1%). Your human opens it, connects their own wallet and signs there`);
+  if (namesBoxToken(raw)) throw refuse("api_only", `this SDK does not build $BOX swaps yet: POST https://www.giftedstock.com/api/agent/v1/tx/swap with "skill": "1.9.0" does (ETH or USDC, 1%), and verify.mjs checks its plan. Or the Swap tab: ${BOX_LINKS.swap}`);
 }
 /** $BOX in a gift box, a basket or a mystery link: the routers these plans pay through can't buy it. */
 export function refuseBoxGift(raw, what) {
-  if (namesBoxToken(raw)) throw refuse("site_only", `$BOX can't go in a ${what} made through this API: its router can't buy $BOX. Make it on giftedstock.com instead`);
+  if (namesBoxToken(raw)) throw refuse("api_only", `this SDK does not put $BOX in a ${what} yet: the agent API does with "skill": "1.9.0" (gift router v3 and mystery router v2 buy it), and verify.mjs checks its plan`);
 }
 /** A basket or a gift link made on giftedstock.com holding $BOX, bought or topped up here: done where it was made. */
 export function refuseHeldBox(tokens, what, url) {
   if (!BOX_TOKEN || !tokens.some((t) => String(t).toLowerCase() === BOX_TOKEN.toLowerCase())) return;
-  throw refuse("site_only", `this ${what} holds $BOX, which this API's router can't buy: your human does it on giftedstock.com: ${url}`);
+  throw refuse("api_only", `this ${what} holds $BOX, which this SDK does not buy yet: the agent API does with "skill": "1.9.0", or your human on giftedstock.com: ${url}`);
 }
-/** The $BOX box as a request's `box` ("token", "box" or "$box"): its page. */
+/** The $BOX box as a request's `box` ("token", "box" or "$box"). */
+export const namesTokenBox = (kind) => typeof kind === "string" && /^(token|\$?box)$/i.test(kind.trim());
+/** 1.8.0's refusal of the $BOX box, kept for callers that still name it; 1.9.0's boxes.mjs plans the box instead. */
 export function refuseTokenBox(kind) {
   if (typeof kind === "string" && /^(token|\$?box)$/i.test(kind.trim())) {
     throw refuse("site_only", `the $BOX box is bought, opened and sent on giftedstock.com, not through this API yet: ${BOX_LINKS.tokenBox}. Your human opens it, connects their own wallet and signs there. GET /api/agent/v1/boxes answers its price and odds (tokenBox)`);

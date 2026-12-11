@@ -47,6 +47,13 @@
  * pinned and no check changed. A plan for either would target a contract this file does not pin: it stops. Requests
  * carry 1.8.0.
  *
+ * 1.9.0: gifts, baskets and gift link top ups through gift router v3 and mystery links through the mystery router v2,
+ * the routers giftedstock.com pays through since 11 Dec 2026 (each takes its older router's calls), so $BOX can go in a
+ * gift, a basket or a mystery link. $BOX and its box planned (12 Dec 2026): the $BOX box pinned and checked as the other
+ * boxes are (box "token"), and $BOX swaps through Uniswap's Universal Router 2.0 the Swap tab trades it through, pinned:
+ * its four commands exactly, $BOX's own pool (its whole key) and nothing else, the fee to the fee wallet and the rest to
+ * you. Requests carry 1.9.0 (1.8.0 and 1.7.0 are still answered, through the older routers their verify.mjs pins).
+ *
  * 29 Nov 2026 (security review): a token named by its ticker must be a real stock token (Base: the 0xb2 address every
  * tokenized stock has, or a token's pinned address; Robinhood Chain: Robinhood's stock token beacon) or the plan stops; a
  * bridge's payout is held to 1:1 (money for money, ETH for ETH) or ETH's Chainlink price, less the bridge's limit, never
@@ -61,12 +68,12 @@ import { pathToFileURL } from "node:url";
 import {
   BaseError, ContractFunctionRevertedError, ExecutionRevertedError, InsufficientFundsError, RpcRequestError,
   concat, createPublicClient, decodeAbiParameters, decodeFunctionData, encodeAbiParameters, encodeFunctionData,
-  erc20Abi, formatEther, formatUnits, getAddress, hashStruct, http, isAddress, keccak256, namehash, parseAbi, parseAbiParameters, parseUnits, recoverTypedDataAddress, toBytes,
+  encodePacked, erc20Abi, formatEther, formatUnits, getAddress, hashStruct, http, isAddress, keccak256, namehash, parseAbi, parseAbiParameters, parseUnits, recoverTypedDataAddress, toBytes,
   toFunctionSelector, zeroAddress, zeroHash,
 } from "viem";
 import { formatAbiItem } from "viem/utils";
 
-export const VERSION = "1.8.0";
+export const VERSION = "1.9.0";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.
@@ -75,7 +82,8 @@ export const PINNED = {
     normalBox: "0xFc4633d297E936072cbf83e43F26B104B70188DC",
     premiumBox: "0xc7E36409B4F6A9D4F7Dd575E11C4C5beA682e827",
     giftBox: "0x5a095D4aB6f9aea04D87e10312FBf1d2695ABa8A",
-    giftRouter: "0x60C52b3552B62bbaf7082B285FE269fc659ec439",
+    // 1.9.0: gift router v3, the site's since 11 Dec 2026 (router v2's calls; 1.8.0 and before pin router v2 0x60C5…c439)
+    giftRouter: "0xDa460Ede0249f7310a3a45E85f1B9D390c92e92E",
     aerodromeRouter: "0x698Cb2b6dd822994581fEa6eA4Fc755d1363A92F",
     aeroRouter: "0x9Ee35Bf1bd69a03c6F0393582030fCe8Bb93D418",
     uniswapRouter02: "0x2626664c2603336E57B271c5C0b26F421741e481",
@@ -85,9 +93,13 @@ export const PINNED = {
     relayDepository: "0x4cD00E387622C35bDDB9b4c962C136462338BC31",
     // 1.5.0: partners and campaigns (the campaign vault, the same address on both chains)
     campaignVault: "0xc5Fefb7D57c5D58DbC1E6C8D0B637C15F1cAb1Af",
-    // 1.7.0: mystery links (the mystery link contract and its buy router)
+    // 1.7.0: mystery links (the mystery link contract and its buy router); 1.9.0: the buy router v2, the site's since
+    // 11 Dec 2026 (the first router's calls; 1.8.0 and before pin the first router 0xDfA0…7D66)
     mysteryGift: "0xf6EAA83CEa04e0aB7eDD5a3773B98aCf449434E6",
-    mysteryGiftRouter: "0xDfA0Ef4B9C41592d24362BfB839094b6ef9A7D66",
+    mysteryGiftRouter: "0x89Afdd6b55c5929d790DC6Cb4f167307af415B28",
+    // 1.9.0: the $BOX box (the premium box's calls), and Uniswap's Universal Router 2.0 $BOX trades through
+    tokenBox: "0xbfF6718Ee016fdA39Be529c0C29b649DAb561c98",
+    boxSwapRouter: "0x6fF5693b99212Da76ad316178A184AB56D299b43",
   },
   4663: {
     normalBox: "0xB669dF5aB27db31c20696743e9C78951c863c1Ca",
@@ -122,6 +134,13 @@ export const HOOKED_POOLS = {
   8453: [["0x5bE75e3b0aFf5D1A042A5363Ae36AcB1d6d755ea", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 100, 1, "0xB0b24B89dB0dafbE43C5b40226b63A179f592880"]],
   4663: [],
 };
+/** 1.9.0: $BOX, the Gifted Stock token on Base, and its one pool, by its whole key (currency0, currency1, fee,
+ *  tickSpacing, hooks): Bankr's Launch SDK pool on Uniswap v4, WETH its pair, Bankr's hook taking the pool's dynamic fee
+ *  inside the swap. Only a $BOX swap trades through it, on the router pinned as boxSwapRouter. */
+export const BOX_TOKEN = "0xD97aa2D0BcEe6a5461552E50bF5f1fd12a72B0C5";
+/** "$BOX" or "BOX" (any case) as a request names $BOX. */
+const namesBox = (t) => typeof t === "string" && /^\$?box$/i.test(t.trim());
+export const BOX_POOL = ["0x4200000000000000000000000000000000000006", BOX_TOKEN, 0x800000, 200, "0xf8Df392d399aF9c1235B02e5df8c56fEdb7978Cc"];
 /** The one address besides yours a swap or bridge pays: the fee in a plan's `summary.fee`. It is never called. */
 export const FEE_WALLET = "0xd98EE65e5271267EBE34f87B846403107c068A0f";
 /** The bytes after every Base step's arguments: Base's ERC-8021 builder code bc_lfbayxwx. The contract never reads them. */
@@ -322,7 +341,7 @@ const v4QuoterAbi = parseAbi([
 ]);
 
 const ABI_OF = {
-  8453: { normalBox: baseBoxAbi, premiumBox: baseBoxAbi, giftBox: giftAbi, giftRouter: giftRouterAbi, aerodromeRouter: routerAbi, aeroRouter: routerAbi, uniswapRouter02: router02Abi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi, mysteryGift: mysteryGiftAbi, mysteryGiftRouter: mysteryRouterAbi },
+  8453: { normalBox: baseBoxAbi, premiumBox: baseBoxAbi, tokenBox: baseBoxAbi, boxSwapRouter: universalRouterAbi, giftBox: giftAbi, giftRouter: giftRouterAbi, aerodromeRouter: routerAbi, aeroRouter: routerAbi, uniswapRouter02: router02Abi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi, mysteryGift: mysteryGiftAbi, mysteryGiftRouter: mysteryRouterAbi },
   4663: { normalBox: rhBoxAbi, premiumBox: rhBoxAbi, uniswapRouter: universalRouterAbi, permit2: permit2Abi, relayDepository: relayAbi, campaignVault: vaultAbi },
   1: { relayDepository: relayAbi },
   56: { relayDepository: relayAbi },
@@ -355,6 +374,17 @@ const V4 = {
   swap: "((address, address, uint24, int24, address), bool, uint128, uint128, uint256, bytes)",
   take: "address, address, uint256",
 };
+
+/** 1.9.0: the $BOX router's commands, Universal Router 2.0's layouts (no per-hop price floors), and its one v4 swap's. */
+const BOX_CMD = {
+  0x00: "address, uint256, uint256, bytes, bool",
+  0x04: CMD[0x04].layout,
+  0x06: CMD[0x06].layout,
+  0x0b: CMD[0x0b].layout,
+  0x0c: CMD[0x0c].layout,
+  0x10: CMD[0x10].layout,
+};
+const BOX_V4_SWAP = "((address, address, uint24, int24, address), bool, uint128, uint128, bytes)";
 
 /** The campaign vault's plans (1.5.0): POST tx/partner and tx/campaign, by their request's `action`. */
 /** 1.5.0: a new basket's first box, by its maker (POST tx/basket/create). */
@@ -522,7 +552,9 @@ function steps(c, min, max) {
   if (c.steps.length < min || c.steps.length > max) stop(`${an(c.kind)} plan has ${min === max ? min : `${min} to ${max}`} step(s), this one ${c.steps.length}`);
 }
 function boxOf(c) {
-  if (c.request.box !== "normal" && c.request.box !== "premium") stop("request.box is normal or premium");
+  // 1.9.0: the $BOX box on Base, named "token" ("box" and "$box" too, as the API takes it)
+  if (c.chainId === 8453 && typeof c.request.box === "string" && /^(token|\$?box)$/i.test(c.request.box.trim())) return "tokenBox";
+  if (c.request.box !== "normal" && c.request.box !== "premium") stop(`request.box is normal or premium${c.chainId === 8453 ? ', or "token" (the $BOX box)' : ""}`);
   return c.request.box === "premium" ? "premiumBox" : "normalBox";
 }
 function sameIds(ids, asked, n) {
@@ -703,6 +735,12 @@ async function tokenOf(c, asked, claimed, field) {
   if (typeof asked !== "string" || !asked) stop(`${field} names no token`);
   if (/^eth$/i.test(asked) || same(asked, zeroAddress)) return { address: zeroAddress, decimals: 18, symbol: "ETH", kind: "eth" };
   if (same(asked, m.symbol) || same(asked, m.address)) return { address: getAddress(m.address), decimals: 6, symbol: m.symbol, kind: "money" };
+  // 1.9.0: $BOX by name or address, only at its pinned address
+  if (c.chainId === 8453 && (namesBox(asked) || same(asked, BOX_TOKEN))) {
+    if (claimed && !same(claimed, BOX_TOKEN)) stop(`${field}: $BOX on Base is ${BOX_TOKEN}, and the plan names ${clean(claimed, 42)}: a look-alike`);
+    c.lines.push(`${field}: $BOX is the token at the address this file pins for it`);
+    return { address: getAddress(BOX_TOKEN), decimals: 18, symbol: "$BOX", kind: "stock" };
+  }
   const byAddress = isAddr(asked);
   if (byAddress && claimed && !same(claimed, asked)) stop(`${field}: the plan names ${clean(claimed, 42)}, not ${asked}`);
   if (!byAddress && !isAddr(claimed)) stop(`${field}: the plan does not say which token ${asked} is`);
@@ -945,7 +983,12 @@ const CHECKS = {
     if (c.plan.validUntil === undefined) stop("a swap plan has a validUntil");
     const t = { from, to, amount, bps, minOut, until: BigInt(c.plan.validUntil) };
     // on Base a token's Uniswap v4 route (AXIS) goes through the Uniswap router, as every Robinhood Chain swap does
-    if (c.chainId === 8453 && c.steps.at(-1)?.name !== "uniswapRouter") baseSwap(c, t);
+    // 1.9.0: $BOX through the router the Swap tab trades it through, and only there: its own pool (BOX_POOL), never
+    // another router's pool someone made for it (review, 12 Dec 2026)
+    const isBox = same(from.address, BOX_TOKEN) || same(to.address, BOX_TOKEN);
+    if (c.chainId === 8453 && isBox && c.steps.at(-1)?.name !== "boxSwapRouter") stop("a $BOX swap goes through the $BOX router (boxSwapRouter) and its own pool only");
+    if (c.chainId === 8453 && c.steps.at(-1)?.name === "boxSwapRouter") boxSwap(c, t);
+    else if (c.chainId === 8453 && c.steps.at(-1)?.name !== "uniswapRouter") baseSwap(c, t);
     else uniSwap(c, t);
     c.out.expect = { spend: [{ token: from.address, amount }], gain: [{ token: to.address, atLeast: minOut }] };
     c.lines.push(`in all: ${await c.words(from.address, amount)} for at least ${await c.words(to.address, minOut)} to your wallet, ${bps} bps to the fee wallet`);
@@ -1568,6 +1611,91 @@ function uniSwap(c, { from, to, amount, bps, minOut, until }) {
   c.lines.push(`${last.n}: swap through Uniswap: ${hop} hop${hop === 1 ? "" : "s"} into the router itself, then the fee to the fee wallet and SWEEP to your wallet`);
 }
 
+/**
+ * 1.9.0: $BOX for USDC or ETH and back, as giftedstock.com's Swap tab trades it: an exact approval for Permit2 and
+ * Permit2's for the $BOX router (unless ETH goes in or they stand already), then execute with exactly four commands.
+ * Buying: USDC into WETH in Uniswap v3's USDC/WETH 0.05% pool from your wallet (or the call's ETH wrapped), all that WETH
+ * into $BOX in $BOX's own pool, the fee to the fee wallet, SWEEP to you. Selling: your $BOX into WETH in its pool, then
+ * all of it into USDC in the same v3 pool (or unwrapped to ETH), the fee, SWEEP to you. Every hop into the router itself.
+ */
+function boxSwap(c, { from, to, amount, bps, minOut, until }) {
+  const { weth, address: usdc } = MONEY[8453];
+  const router = PINNED[8453].boxSwapRouter;
+  const buying = same(to.address, BOX_TOKEN);
+  if (!buying && !same(from.address, BOX_TOKEN)) stop("a swap on the $BOX router has $BOX on one side");
+  const money = buying ? from : to;
+  if (money.kind !== "eth" && money.kind !== "money") stop("$BOX trades against USDC or ETH only");
+  const eth = money.kind === "eth";
+  const ethIn = buying && eth;
+  const last = call(c.steps.at(-1), ["boxSwapRouter"], ["execute"], "a $BOX swap on Uniswap's router");
+  const [commands, inputs, deadline] = last.args;
+  if (deadline > until) stop(`${last.n}'s deadline is after the plan's validUntil`);
+  if (ethIn) {
+    steps(c, 1, 1);
+    if (last.value !== amount) stop(`${last.n} sends ${formatUnits(last.value, 18)} ETH, not the ${formatUnits(amount, 18)} asked`);
+  } else {
+    steps(c, 1, 3);
+    noEth(last);
+    const before = c.steps.slice(0, -1);
+    before.forEach((s, k) => {
+      if (s.kind === "approve") {
+        if (k !== 0) stop(`${s.n} approves after Permit2's approval`);
+        approval(s, from.address, "permit2", amount);
+        c.lines.push(`${s.n}: approve exactly the amount asked for Permit2`);
+      } else {
+        call(s, ["permit2"], ["approve"], "Permit2's approval for the $BOX router");
+        noEth(s);
+        if (before.filter((x) => x.kind === "call").length > 1) stop(`${s.n} is a second Permit2 approval`);
+        const [token, spender, amt, expiration] = s.args;
+        if (!same(token, from.address) || !same(spender, router) || amt !== amount) stop(`${s.n} gives Permit2 rights other than the amount asked, to the $BOX router`);
+        if (BigInt(expiration) > deadline) stop(`${s.n}'s Permit2 rights outlast the swap's deadline`);
+        c.lines.push(`${s.n}: let the $BOX router take exactly the amount asked through Permit2, until the swap's deadline`);
+      }
+    });
+  }
+  const want = buying ? [eth ? 0x0b : 0x00, 0x10, 0x06, 0x04] : [0x10, eth ? 0x0c : 0x00, 0x06, 0x04];
+  const cmds = hexBytes(commands);
+  if (cmds.length !== 4 || inputs.length !== 4 || cmds.some((x, i) => x !== want[i])) stop(`${last.n} is not a $BOX ${buying ? "buy" : "sale"}'s four commands`);
+  const a = cmds.map((cmd, j) => exactParams(BOX_CMD[cmd], inputs[j], `${last.n}, command ${j + 1}`));
+  const v3Path = (x, y) => encodePacked(["address", "uint24", "address"], [x, 500, y]).toLowerCase();
+  // the v4 hop in $BOX's own pool
+  const at = buying ? 1 : 0;
+  const where = `${last.n}, command ${at + 1} (V4_SWAP)`;
+  const [actions, params] = a[at];
+  if (actions.toLowerCase() !== V4_ACTIONS || params.length !== 3) stop(`${where} is not one v4 hop (SETTLE, SWAP, TAKE)`);
+  const [currency, paid, payerIsUser] = exactParams(V4.settle, params[0], `${where}, SETTLE`);
+  const [[key, zeroForOne, amountIn, , hookData]] = exactParams(BOX_V4_SWAP, params[1], `${where}, SWAP`);
+  const [taken, takeTo, takeAmt] = exactParams(V4.take, params[2], `${where}, TAKE`);
+  const [c0, c1, poolFee, spacing, hooks] = key;
+  if (!same(c0, BOX_POOL[0]) || !same(c1, BOX_POOL[1]) || poolFee !== BOX_POOL[2] || spacing !== BOX_POOL[3] || !same(hooks, BOX_POOL[4])) stop(`${where} trades in a pool other than $BOX's own`);
+  if (hookData !== "0x" || amountIn !== 0n) stop(`${where} swaps other than what it paid in`);
+  const payIn = buying ? weth : BOX_TOKEN;
+  if (!same(currency, payIn) || !same(zeroForOne ? c0 : c1, payIn)) stop(`${where} pays in other than ${buying ? "WETH" : "$BOX"}`);
+  if (buying ? paid !== ALL || payerIsUser : paid !== amount || !payerIsUser) stop(`${where} pays in other than ${buying ? "all the WETH the router holds" : "the $BOX asked, from your wallet"}`);
+  if (!same(taken, buying ? BOX_TOKEN : weth) || !same(takeTo, ROUTER_ITSELF) || takeAmt !== 0n) stop(`${where} takes other than the swap's whole output into the router itself`);
+  // the money's side
+  const mw = `${last.n}, command ${buying ? 1 : 2}`;
+  const m = a[buying ? 0 : 1];
+  if (!same(m[0], ROUTER_ITSELF)) stop(`${mw} sends to ${m[0]}, not the router itself`);
+  if (eth && buying && m[1] !== amount) stop(`${mw} wraps other than the ETH asked`);
+  if (!eth) {
+    const [, amtIn, , path, payer] = m;
+    if (buying ? amtIn !== amount || !payer || path.toLowerCase() !== v3Path(usdc, weth) : amtIn !== ALL || payer || path.toLowerCase() !== v3Path(weth, usdc)) {
+      stop(`${mw} swaps other than ${buying ? "the USDC asked, from your wallet," : "all the WETH the router holds"} in Uniswap v3's USDC/WETH 0.05% pool`);
+    }
+  }
+  const out = buying ? BOX_TOKEN : eth ? zeroAddress : usdc;
+  const [feeToken, feeTo, bips] = a[2];
+  if (!same(feeToken, out)) stop(`${last.n}, command 3 takes the fee in other than what the swap brings`);
+  if (!same(feeTo, FEE_WALLET)) stop(`${last.n}, command 3 sends the fee to ${feeTo}, not the fee wallet`);
+  if (bips !== bps) stop(`${last.n}, command 3 takes ${bips} bps, and this swap's fee is ${bps}`);
+  const [sweepToken, sweepTo, min] = a[3];
+  if (!same(sweepToken, out)) stop(`${last.n}, command 4 pays out another token than the fee is taken in`);
+  if (!same(sweepTo, c.me)) stop(`${last.n}, command 4 pays ${sweepTo}, not your wallet`);
+  if (min !== minOut || min === 0n) stop(`${last.n}, command 4 pays at least ${min}, and the summary shows ${minOut}`);
+  c.lines.push(`${last.n}: ${buying ? "buy" : "sell"} $BOX through Uniswap's router: ${eth ? (buying ? "the ETH wrapped" : "unwrapped to ETH") : "USDC/WETH 0.05%"} and $BOX's own pool, into the router itself, then the fee to the fee wallet and SWEEP to your wallet`);
+}
+
 /** The root of a gift link's wallet list, as the gift box checks a claim against it (OpenZeppelin's sorted pairs). */
 export function listRoot(wallets) {
   const unique = [...new Set(wallets.map((w) => {
@@ -1883,10 +2011,13 @@ async function gift(c, link) {
   const usdOf = new Map(); // item index -> the dollars asked for it, in USDC's 6 decimals
   for (const want of r.items) {
     const t = typeof want?.token === "string" ? want.token : "";
-    const i = unmatched.find((k) => (isAddr(t) ? same(items[k].token, t) : same(symbols[k], t)));
+    // 1.9.0: $BOX by name only at its pinned address
+    const box = namesBox(t);
+    const i = unmatched.find((k) => (box ? same(items[k].token, BOX_TOKEN) : isAddr(t) ? same(items[k].token, t) : same(symbols[k], t)));
     if (i === undefined) stop(`${n} does not hold the ${t} asked`);
     unmatched.splice(unmatched.indexOf(i), 1);
-    if (!isAddr(t) && !/^(eth|usdc)$/i.test(t)) c.review.push(`${n}: the API says ${t} is ${items[i].token}: check it against a list you trust (Coinbase's tokenized stocks, the token's own site)`);
+    if (box) c.lines.push(`${n}: $BOX is the token at the address this file pins for it`);
+    else if (!isAddr(t) && !/^(eth|usdc)$/i.test(t)) c.review.push(`${n}: the API says ${t} is ${items[i].token}: check it against a list you trust (Coinbase's tokenized stocks, the token's own site)`);
     if (want.amount !== undefined) {
       if (items[i].amount !== units(want.amount, Number(decimals[i]), `request.items ${t} amount`)) stop(`${n} puts other than ${want.amount} ${t} in each box`);
       allUsd = false;
@@ -2171,10 +2302,11 @@ async function mystery(c) {
   for (const want of r.items) {
     if (want?.usd === undefined || want.amount !== undefined) stop("request.items: a mystery link's items are { ticker, usd }, dollars of each token in the whole pool");
     const t = typeof want?.ticker === "string" ? want.ticker : typeof want?.token === "string" ? want.token : "";
-    const i = unmatched.find((k) => (isAddr(t) ? same(items[k].token, t) : same(symbols[k], t)));
+    const i = unmatched.find((k) => (namesBox(t) ? same(items[k].token, BOX_TOKEN) : isAddr(t) ? same(items[k].token, t) : same(symbols[k], t)));
     if (i === undefined) stop(`${n} does not hold the ${clean(t, 42)} asked`);
     unmatched.splice(unmatched.indexOf(i), 1);
-    if (!isAddr(t) && !/^(eth|usdc)$/i.test(t)) {
+    if (namesBox(t)) c.lines.push(`${n}: $BOX is the token at the address this file pins for it`);
+    else if (!isAddr(t) && !/^(eth|usdc)$/i.test(t)) {
       // a ticker is a stock token's 0xb2 address or a token this file pins, never a look-alike
       const pinned = Object.entries(BASE_TOKENS).find(([k]) => same(k, t));
       if (pinned ? !same(pinned[1], items[i].token) : !BASE_STOCK.test(items[i].token)) stop(`${n}: ${items[i].token} is not ${clean(t, 32)} on Base: a look-alike`);
