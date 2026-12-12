@@ -344,9 +344,9 @@ read of the screen is the last check. If anything looks wrong, answer no.
 ## $BOX
 
 $BOX is the official protocol token of Gifted Stock on Base, launched on Bankr (a Uniswap v4 pool paired with WETH). The $BOX box costs $1
-in USDC or ETH on Base and wins $0.10 to $50 in $BOX; of each sale 15% is the fee, 15% buys $BOX and burns it and 70%
-buys the $BOX the box holds until it opens. From the day after launch, every normal and premium box sale on Base also
-sends 5% to buy and burn $BOX and 15% to buy $BOX into those boxes' prize pools.
+in USDC or ETH on Base and wins $0.10 to $50 in $BOX; of each sale 10% is the fee, 20% buys $BOX and burns it and 70%
+buys the $BOX the box holds until it opens. Every normal and premium box sale on Base also sends 10% to buy and burn
+$BOX and 15% to buy $BOX into those boxes' prize pools; their fee is 10%.
 
 - $BOX: `0xD97aa2D0BcEe6a5461552E50bF5f1fd12a72B0C5` on Base, 18 decimals
 - The $BOX box: `0xbfF6718Ee016fdA39Be529c0C29b649DAb561c98` on Base

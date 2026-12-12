@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0 note - 2026-12-12
+
+- **Buy, open and the prize in fewer asks.** Buy and open plans answer `next`, the call to make once their steps are
+  mined. `POST /tx/buy` takes `"open": true` when your human asked to buy and open (the summary adds `openFeeEth`); its
+  `next` is `POST /tx/open` with `fromTx`, the buy's hash, which opens exactly the boxes it bought. An open's `next` is
+  `GET /box/{chain}/{box}/{id}?wait=30`, which holds until the box is paid and answers `say`: "box #3401 won 0.00197612
+  AMZNc, worth $0.50". Nothing in `verify.mjs` changed; every version still answered gets this.
+
 ## 1.9.0 - 2026-12-12
 
 - **The site's routers.** Gifts, gift link top ups and baskets go through gift router v3

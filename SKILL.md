@@ -23,7 +23,8 @@ Do these in order whenever your owner asks for something:
 4. **Build a plan**: `POST` the action's endpoint (the table below) with your `wallet` and `"skill": "1.9.0"`, e.g. `POST https://www.giftedstock.com/api/agent/v1/tx/buy` `{ "wallet": "0xYou", "skill": "1.9.0", "chain": "base", "box": "normal", "quantity": 1, "payWith": "USDC" }`. The answer is a plan ([How a plan looks](#how-a-plan-looks)) or a refusal that says why ([When it refuses](#when-it-refuses)).
 5. **Check it with `verify.mjs`** ([Check a plan with verify.mjs](#check-a-plan-with-verifymjs)). `STOP`: do not send.
 6. **Show your human `summary`**, then sign and send each step in order from that wallet ([Rules that always apply](#rules-that-always-apply); a Bankr wallet: [With a Bankr wallet](#with-a-bankr-wallet)).
-7. **Read the result**: `GET https://www.giftedstock.com/api/agent/v1/wallet/0xYou`, `/gifts?wallet=` or `/history?wallet=` ([Read first](#read-first)).
+7. **Make the plan's `next`, when it has one**, once its steps are mined: a buy's is the open of exactly the boxes it bought, an open's waits for the prize and answers `say`, one sentence to tell your human ("box #3401 won 0.00197612 AMZNc, worth $0.50"). Ask what `next.ask` says first; without it, go on.
+8. **Read the result**: `GET https://www.giftedstock.com/api/agent/v1/wallet/0xYou`, `/gifts?wallet=` or `/history?wallet=` ([Read first](#read-first)).
 
 The repo's `examples/giftedstock.mjs` does steps 4 to 6 for any action: `PRIVATE_KEY=0x… node examples/giftedstock.mjs buy '{"chain":"base","box":"normal","quantity":1,"payWith":"USDC"}'`.
 
@@ -34,6 +35,7 @@ Every path is under `https://www.giftedstock.com/api/agent/v1`.
 | your owner asks | call | section |
 |---|---|---|
 | "buy 2 normal boxes on Base" | `POST /tx/buy` | [Buy](#buy) |
+| "buy and open a premium box", "what did I win?" | `POST /tx/buy` with `"open": true`, then each plan's `next` | [Buy](#buy) |
 | "open my boxes" | `POST /tx/open` (no `ids`: every sealed box of that kind) | [Open](#open) |
 | "my box is stuck opening" | `POST /tx/settle`, an hour after the open | [A box that stays opening](#a-box-that-stays-opening) |
 | "send box 123 to vitalik.eth" | `POST /tx/send` | [Send](#send) |
@@ -310,6 +312,8 @@ node verify.mjs plan.json --wallet 0xYou --request '<the JSON body you sent>'
 }
 ```
 
+A buy and an open also answer `next`: `{ when, request: { method, url, body? }, ask?, say? }`, the call to make once the steps are mined (a buy's `body.fromTx` is the buy step's hash).
+
 Send each step as it is: `{ to, data, value: BigInt(value), chainId }`. `value` is wei as a decimal string; `valueEth` is the same amount in ETH, for a wallet that takes ETH. Amounts in requests and answers are decimal strings in the token's own units (`"2"` USDC, `"0.0094"` NVDAc), never floats.
 
 A refusal is `{ "error": "<code>", "message": "<for your human>" }` with a 4xx status: act on `error`, show `message`. `429` means wait: `retry-after` and `retryIn` give the seconds. `503` `busy` means too busy for calls without an API key today: wait as long as `retry-after` says (a few minutes or until 00:00 UTC) or send an API key. Any other `502` or `503`: try again shortly.
@@ -420,6 +424,7 @@ Each section below names its own refusals too. An SDK call adds its own: `not_a_
 - `quantity`: 1 to 200. `payWith`: `"ETH"` (default), `"USDC"` on Base or `"USDG"` on Robinhood Chain.
 - With ETH the plan sends 1% over the quote for a price move before the block; the box sends the change back.
 - The new box ids are in the receipt (the box's `Transfer` events to your wallet) or in `GET /wallet/{address}`.
+- **Buy and open in one ask**: when your human asks for both, send `"open": true`. The summary adds `openFeeEth`, so they agree to both at once, and the wallet is checked for it. Every buy plan's `next` is the open of exactly these boxes: `POST /tx/open` with `fromTx` set to the buy step's hash. With `"open": true` make it as soon as the buy is mined; without it, ask first (`next.ask`).
 
 ### Open
 
@@ -430,7 +435,8 @@ Each section below names its own refusals too. An SDK call adds its own: `not_a_
 ```
 
 - Up to 200 sealed boxes your wallet holds, less than a year old. Leave `ids` out to open every sealed box of that kind the wallet holds, up to 200: `{ "wallet": "0xYou", "skill": "1.9.0", "chain": "base", "box": "normal" }`. The plan's `summary.ids` names them; `nothing_to_open` (404) when there is none. Opening sends a small fee in ETH (`openFeeEth` in `/boxes`), once per open, however many boxes it opens. One open is one chain and one kind: every box you hold takes up to four (Base and Robinhood Chain, normal and premium) and gift boxes open apart (Open gift boxes, below).
-- A box goes `sealed` → `opening` → `opened`, usually within seconds (minutes when the chain is busy; an hour on you may settle it yourself, below): each batch settles once its random number is in (Base: Pyth Entropy; Robinhood Chain: drand, 4-7 seconds from the open). Read the prize with `GET /box/{chain}/{box}/{id}`.
+- `"fromTx": "0x<a buy's hash>"` instead of `ids`: the boxes that buy made, those still sealed in your wallet (a buy plan's `next`). `not_mined` (409): ask again once it is.
+- A box goes `sealed` → `opening` → `opened`, usually within seconds (minutes when the chain is busy; an hour on you may settle it yourself, below): each batch settles once its random number is in (Base: Pyth Entropy; Robinhood Chain: drand, 4-7 seconds from the open). Read the prize with `GET /box/{chain}/{box}/{id}`: once opened it answers `say`, one sentence to tell your human. The open plan's `next` is that read with `?wait=30`: it holds until the box is paid (up to 30 seconds), so the prize is one call after the open. Every box of one open is paid together.
 - An opened box can be burned by its holder to clear it out of the wallet: `burnOpened(uint256[] tokenIds)` on the box, opened or expired boxes only, up to 200 a call (since 2026-11-26). The prize stays in the wallet. This API plans no burn: it is the holder's own choice, made on the site's profile page (or by calling it on the box yourself, outside this skill's checks). `GET /box/{chain}/{box}/{id}` still answers for a burned box, with `owner: null` and `burned: true`; `GET /wallet/{address}` no longer lists it; an open, a send or a settle of it is `burned`.
 
 ### A box that stays opening
@@ -496,9 +502,9 @@ Only money crosses: to move a stock, sell it for the chain's dollar, bridge that
 
 ## $BOX (Base)
 
-$BOX is the official protocol token of Gifted Stock on Base, launched on Bankr. Its pool is a Uniswap v4 pool paired with WETH. The $BOX box is a $1.00 mystery box, paid in USDC or ETH on Base, that wins $0.10 to $50 in $BOX instead of stock. Like every box it can be opened or sent sealed. Of every $BOX box sale, 15% is the fee and 85% buys $BOX in the same transaction: 15% of the price is burned (sent to 0x000000000000000000000000000000000000dEaD) and 70% stays in the box as its backing until it opens.
+$BOX is the official protocol token of Gifted Stock on Base, launched on Bankr. Its pool is a Uniswap v4 pool paired with WETH. The $BOX box is a $1.00 mystery box, paid in USDC or ETH on Base, that wins $0.10 to $50 in $BOX instead of stock. Like every box it can be opened or sent sealed. Of every $BOX box sale, 10% is the fee and 90% buys $BOX in the same transaction: 20% of the price is burned (sent to 0x000000000000000000000000000000000000dEaD) and 70% stays in the box as its backing until it opens.
 
-From the day after $BOX's launch, every normal and premium box sale on Base also sends 5% to buy and burn $BOX and 15% to buy $BOX into those boxes' prize pools; their fee drops to 15%.
+Every normal and premium box sale on Base also sends 10% to buy and burn $BOX and 15% to buy $BOX into those boxes' prize pools; their fee is 10%.
 
 - $BOX: `0xD97aa2D0BcEe6a5461552E50bF5f1fd12a72B0C5` on Base, 18 decimals
 - The $BOX box: `0xbfF6718Ee016fdA39Be529c0C29b649DAb561c98` on Base
