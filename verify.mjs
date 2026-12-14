@@ -141,6 +141,104 @@ export const BOX_TOKEN = "0xD97aa2D0BcEe6a5461552E50bF5f1fd12a72B0C5";
 /** "$BOX" or "BOX" (any case) as a request names $BOX. */
 const namesBox = (t) => typeof t === "string" && /^\$?box$/i.test(t.trim());
 export const BOX_POOL = ["0x4200000000000000000000000000000000000006", BOX_TOKEN, 0x800000, 200, "0xf8Df392d399aF9c1235B02e5df8c56fEdb7978Cc"];
+/**
+ * What a Base swap's minimum is held to (security review, 14 Dec 2026, AGT-05: the minimum and the pools were the API's
+ * word alone). A stock the boxes price (the lens's allVaults, Chainlink, 8 decimals; ANTc by its own feed), or ETH against
+ * money (Chainlink's ETH/USD): the minimum may sit at most FAIR_GAP_BPS under that price after the fee - the API itself
+ * refuses past 3% and slips 0.5%, so a real plan sits well inside it. Anything else (a coin, a stock with no feed): each
+ * pool it trades through must be on gift router v3's lists, the pools Gifted Stock buys gifts through.
+ */
+const BASE_LENS = "0x5ff807C287230eBB727B7a4f6b40a77064185793";
+const BASE_EXTRA_FEEDS = { "0xb20000000000000000000016e38fd364d271ba28": "0xeEDc7412E991a3F2BD693eb2aC7fB0F27d4660dA" };
+const FAIR_GAP_BPS = 1_000n;
+const lensVaultsAbi = parseAbi([
+  "struct VaultView { address token; string ticker; uint256 balance; bool priceOk; uint256 price; uint256 valueUsdc; bool transferPaused; bool active; bool removed; }",
+  "function allVaults() view returns (VaultView[] out)",
+]);
+const poolListAbi = parseAbi([
+  "function poolListed(uint8 venue, address tokenA, address tokenB, uint24 param) view returns (bool)",
+  "function v4PoolListed(bytes32 poolId) view returns (bool)",
+]);
+/** Gift router v3's exchange numbers for the Base routers a swap uses (GiftedStockGiftsRouterV3.sol). */
+const VENUE = { aerodromeRouter: 0, aeroRouter: 1, uniswapRouter02: 2 };
+/** Those exchanges by name, for a person reading a STOP. */
+const EXCHANGE_NAME = { 0: "Aerodrome", 1: "Aero", 2: "Uniswap v3" };
+/** The pools of a path (token, 3 bytes, token, ...) on `venue`: what poolListed is asked about. */
+function pathHops(path, venue) {
+  const hex = path.slice(2);
+  const out = [];
+  for (let i = 0; i + 86 <= hex.length; i += 46) {
+    out.push({ venue, a: getAddress(`0x${hex.slice(i, i + 40)}`), b: getAddress(`0x${hex.slice(i + 46, i + 86)}`), param: parseInt(hex.slice(i + 40, i + 46), 16) });
+  }
+  return out;
+}
+
+/**
+ * AGT-05: holds a Base swap's minimum to Chainlink, or its pools to gift router v3's lists (above). True when the minimum
+ * itself was checked; false when it is left to the caller (no client for Base, another chain, a $BOX swap on its one
+ * pinned pool, the listed pools of a coin or of a stock with no feed). Stops on a minimum too far under Chainlink's price,
+ * or a pool that is not on the lists (a stock's with no feed too since 14 Dec 2026, when its 12 Aero pools were listed).
+ */
+async function fairMinimum(c, { from, to, amount, bps, minOut }, hops) {
+  if (c.chainId !== 8453 || !c.pub) return false;
+  if (same(from.address, BOX_TOKEN) || same(to.address, BOX_TOKEN)) return false;
+  const side = [from, to].find((x) => x.kind === "stock") ?? null;
+  const boxStock = !!side && BASE_STOCK.test(side.address);
+  let price8 = 0n;
+  if (boxStock) {
+    const extra = BASE_EXTRA_FEEDS[side.address.toLowerCase()];
+    if (extra) {
+      const r = await c.pub.readContract({ address: extra, abi: feedAbi, functionName: "latestRoundData" }).catch(() => null);
+      price8 = r && r[1] > 0n ? r[1] : 0n;
+    } else {
+      const vaults = await c.pub.readContract({ address: BASE_LENS, abi: lensVaultsAbi, functionName: "allVaults" });
+      price8 = vaults.find((v) => same(v.token, side.address))?.price ?? 0n;
+    }
+  }
+  if (!side || price8 > 0n) {
+    let eth8 = 0n;
+    if (from.kind === "eth" || to.kind === "eth") {
+      const r = await c.pub.readContract({ address: ETH_USD_FEED, abi: feedAbi, functionName: "latestRoundData" });
+      eth8 = r[1];
+      if (eth8 <= 0n) stop("Chainlink's ETH/USD gives no price: the swap's minimum can't be checked");
+    }
+    const usd8 = (x, units) => (x.kind === "money" ? units * 100n : x.kind === "eth" ? (units * eth8) / 10n ** 18n : (units * price8) / 10n ** BigInt(x.decimals));
+    const unitsOf = (x, v8) => (x.kind === "money" ? v8 / 100n : x.kind === "eth" ? (v8 * 10n ** 18n) / eth8 : (v8 * 10n ** BigInt(x.decimals)) / price8);
+    const fair = (unitsOf(to, usd8(from, amount)) * (10_000n - bps)) / 10_000n;
+    if (minOut * 10_000n < fair * (10_000n - FAIR_GAP_BPS)) {
+      stop(`the plan's minimum of ${formatUnits(minOut, to.decimals)} ${to.symbol} is more than ${Number(FAIR_GAP_BPS) / 100}% under Chainlink's price (about ${formatUnits(fair, to.decimals)} after the fee): nothing should be signed`);
+    }
+    c.lines.push(`the minimum is within ${Number(FAIR_GAP_BPS) / 100}% of Chainlink's price (about ${formatUnits(fair, to.decimals)} ${to.symbol} after the fee)`);
+    return true;
+  }
+  if (!hops.length) return false;
+  const router = PINNED[8453].giftRouter;
+  const listed = await Promise.all(hops.map((h) => (h.poolId
+    ? c.pub.readContract({ address: router, abi: poolListAbi, functionName: "v4PoolListed", args: [h.poolId] })
+    : c.pub.readContract({ address: router, abi: poolListAbi, functionName: "poolListed", args: [h.venue, h.a, h.b, h.param] }))));
+  const off = hops.find((_, k) => !listed[k]);
+  if (off) {
+    const where = off.poolId ? `Uniswap v4 pool ${off.poolId}` : `the ${off.a} / ${off.b} pool, tick spacing or fee ${off.param}, on ${EXCHANGE_NAME[off.venue] ?? `exchange ${off.venue}`}`;
+    stop(`the swap trades through a pool that is not on Gifted Stock's list of pools (too thin to price this token safely), so do not send it: ${where} (the list is gift router ${router}'s)`);
+  }
+  c.lines.push("every pool the swap trades through is on Gifted Stock's lists (the gift router's)");
+  return false;
+}
+
+/**
+ * The lines in step order: a line naming "step N" by N, one naming none kept with the line before it; otherwise as they
+ * were found (a check read in parallel finished its step 2 line before step 1's: cold read, 14 Dec 2026).
+ */
+export function inStepOrder(lines) {
+  let last = 0;
+  const keyed = lines.map((line, i) => {
+    const m = /^step (\d+)\b/.exec(line);
+    if (m) last = Number(m[1]);
+    return { line, i, n: last };
+  });
+  return keyed.sort((a, b) => a.n - b.n || a.i - b.i).map((x) => x.line);
+}
+
 /** The one address besides yours a swap or bridge pays: the fee in a plan's `summary.fee`. It is never called. */
 export const FEE_WALLET = "0xd98EE65e5271267EBE34f87B846403107c068A0f";
 /** The bytes after every Base step's arguments: Base's ERC-8021 builder code bc_lfbayxwx. The contract never reads them. */
@@ -862,7 +960,7 @@ export async function verifyPlan(plan, { wallet, request, action, linkKeyAddress
     const c = { kind, me, plan, request, chainId, pub, clients: clients ?? {}, now, linkKeyAddress, managerPays: managerPays === true, maxBoxUsd, out, review: out.review, lines: out.lines, unchecked: out.unchecked, words: wordsFor(pub, chainId) };
     c.steps = plan.steps.map((s, i) => decodeStep(s, i, chainId));
     await CHECKS[kind](c);
-    return { ok: true, problems: [], ...out, unchecked: [...new Set(out.unchecked)] };
+    return { ok: true, problems: [], ...out, lines: inStepOrder(out.lines), unchecked: [...new Set(out.unchecked)] };
   } catch (e) {
     const problem = e instanceof Stop ? e.message : `the plan could not be checked: ${e?.shortMessage ?? e?.message ?? e}`;
     return { ok: false, problems: [problem], ...out };
@@ -987,12 +1085,14 @@ const CHECKS = {
     // another router's pool someone made for it (review, 12 Dec 2026)
     const isBox = same(from.address, BOX_TOKEN) || same(to.address, BOX_TOKEN);
     if (c.chainId === 8453 && isBox && c.steps.at(-1)?.name !== "boxSwapRouter") stop("a $BOX swap goes through the $BOX router (boxSwapRouter) and its own pool only");
+    // the pools the route trades through, for fairMinimum (AGT-05)
+    const hops = [];
     if (c.chainId === 8453 && c.steps.at(-1)?.name === "boxSwapRouter") boxSwap(c, t);
-    else if (c.chainId === 8453 && c.steps.at(-1)?.name !== "uniswapRouter") baseSwap(c, t);
-    else uniSwap(c, t);
+    else if (c.chainId === 8453 && c.steps.at(-1)?.name !== "uniswapRouter") baseSwap(c, t, hops);
+    else uniSwap(c, t, hops);
     c.out.expect = { spend: [{ token: from.address, amount }], gain: [{ token: to.address, atLeast: minOut }] };
     c.lines.push(`in all: ${await c.words(from.address, amount)} for at least ${await c.words(to.address, minOut)} to your wallet, ${bps} bps to the fee wallet`);
-    c.unchecked.push("whether the minimum is a fair price: compare summary.to.minimumOut with a price you trust");
+    if (!(await fairMinimum(c, t, hops))) c.unchecked.push("whether the minimum is a fair price: compare summary.to.minimumOut with a price you trust");
   },
 
   async bridge(c) {
@@ -1459,7 +1559,7 @@ async function vaultPays(c, quoted) {
 /** A Base swap: an exact approval for the router (unless ETH goes in), then multicall: one swap that pays the router
  *  itself, then one fee sweep that pays you, then refundETH when ETH went in. On Aerodrome's or Aero's router
  *  `multicall(data)`; on Uniswap's SwapRouter02 (a token's swap) `multicall(deadline, data)`, its exactInput without one. */
-function baseSwap(c, { from, to, amount, bps, minOut, until }) {
+function baseSwap(c, { from, to, amount, bps, minOut, until }, hops = []) {
   const { weth, address: usdc } = MONEY[8453];
   const ethIn = from.kind === "eth";
   const ethOut = to.kind === "eth";
@@ -1485,8 +1585,10 @@ function baseSwap(c, { from, to, amount, bps, minOut, until }) {
   if (swap.functionName === "exactInputSingle") {
     if (!same(p.tokenIn, inToken) || !same(p.tokenOut, outToken)) stop(`${where} swaps ${p.tokenIn} for ${p.tokenOut}, not what was asked`);
     if (p.sqrtPriceLimitX96 !== 0n) stop(`${where} sets a price limit`);
+    hops.push({ venue: VENUE[last.name], a: getAddress(p.tokenIn), b: getAddress(p.tokenOut), param: Number(p.tickSpacing) });
   } else if (swap.functionName === "exactInput") {
     const tokens = pathTokens(p.path, where);
+    hops.push(...pathHops(p.path, VENUE[last.name]));
     if (!same(tokens[0], inToken) || !same(tokens.at(-1), outToken)) stop(`${where} swaps ${tokens[0]} for ${tokens.at(-1)}, not what was asked`);
     // two pools at most, through USDC or WETH (a token's route), never back through either end
     const mid = tokens.slice(1, -1);
@@ -1519,7 +1621,7 @@ function baseSwap(c, { from, to, amount, bps, minOut, until }) {
  *  execute: one or two hops into the router itself, the amount asked on the first and all the router holds after,
  *  through the chain's money only (USDG, USDC), v4 pools with no hook or one of HOOKED_POOLS, then the fee to the fee
  *  wallet, then SWEEP to you. */
-function uniSwap(c, { from, to, amount, bps, minOut, until }) {
+function uniSwap(c, { from, to, amount, bps, minOut, until }, hops = []) {
   const { weth, address: usdg, symbol: moneySymbol } = MONEY[c.chainId];
   const router = PINNED[c.chainId].uniswapRouter;
   const ethIn = from.kind === "eth";
@@ -1574,6 +1676,7 @@ function uniSwap(c, { from, to, amount, bps, minOut, until }) {
       if (tokens.length !== 2 || !same(tokens[0], cur)) stop(`${where} swaps other than what the router holds, in one pool`);
       if (!same(recipient, ROUTER_ITSELF)) stop(`${where} sends to ${recipient}, not the router itself`);
       if (amtIn !== (first ? amount : ALL) || payerIsUser !== (first && !ethIn) || floors.length) stop(`${where} swaps other than ${first ? "the amount asked" : "all the router holds"}`);
+      hops.push(...pathHops(path, 2)); // Uniswap v3, by fee tier
       cur = tokens[1];
       hop++;
     } else if (cmd === 0x10) {
@@ -1588,6 +1691,7 @@ function uniSwap(c, { from, to, amount, bps, minOut, until }) {
       if ((!same(hooks, zeroAddress) && !allowedHook) || hookData !== "0x") stop(`${where} trades through a pool with a hook`);
       if (!same(zeroForOne ? c0 : c1, currency) || amountIn !== 0n) stop(`${where} swaps other than what it paid in`);
       if (!same(taken, zeroForOne ? c1 : c0) || !same(takeTo, ROUTER_ITSELF) || takeAmt !== 0n) stop(`${where} takes other than the swap's whole output into the router itself`);
+      hops.push({ poolId: keccak256(encodeAbiParameters(parseAbiParameters("address, address, uint24, int24, address"), [c0, c1, poolFee, spacing, hooks])) });
       cur = taken;
       hop++;
     } else if (cmd === 0x06) {

@@ -1,10 +1,10 @@
 // Mystery boxes on your own RPC: buy, open, send and settle, step for step the agent API's plans.
 // Every chain read goes to your clients. Where the API reads its own records (which
 // batch an opening box is in), this reads the box's own logs.
-import { decodeEventLog, encodePacked, erc20Abi, keccak256, parseAbi, parseAbiItem } from "viem";
+import { decodeErrorResult, decodeEventLog, encodePacked, erc20Abi, keccak256, parseAbi, parseAbiItem, parseEventLogs } from "viem";
 import { MONEY, PINNED } from "../verify.mjs";
 import * as D from "./data/swap.mjs";
-import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, namesTokenBox, simFailure, simulateOrRefuse, step, units } from "./core.mjs";
+import { MULTICALL_BATCH, SDK_VERSION, addressOf, checkSkill, api as askApi, blockAtTime, clientFor, idsOf, intOf, isRevert, noChecksum, noKeys, refuse, namesTokenBox, simFailure, simulateOrRefuse, simulateOrSkip, step, units } from "./core.mjs";
 
 const PARAMS = "(address money, address randomness, address ethUsdFeed, address treasury, address feeWallet, address module, uint16 feeBps, uint16 jackpotBps, bool mintStopped, bool paused, uint64 basePrice, uint64 openFeeUsd, uint16 currentConfigId, uint256 configCount, uint256 nextTokenId, uint256 nextBatchId, uint256 sealedCount, uint256 pendingBatches, uint256 jackpotPot, uint256 price, uint256 jackpotPrize, uint64 minVaultUsd)";
 const CARD = "(uint8 status, uint8 stockId, uint16 configId, uint64 prizeUsd, uint96 units, uint32 mintedAt, uint32 openedAt)";
@@ -26,6 +26,8 @@ const BASE_ABI = parseAbi([
   "function settle(uint256 batchId, uint256[] tokenIds)",
   "function cancelStuck(uint256 batchId, uint256[] tokenIds)",
 ]);
+/** The $BOX box: the premium box's calls and the reverts of its sale's swap into $BOX (the API's TOKEN_WRITE_ABI). */
+const TOKEN_ABI = [...BASE_ABI, ...parseAbi(["error SwapShort(uint256 got, uint256 min)", "error StaleRef()", "error MintStopped()"])];
 const RH_ABI = parseAbi([
   ...COMMON,
   "function openFeeFor(uint256 count) view returns (uint256)",
@@ -63,51 +65,92 @@ function boxOf(clients, chainV, kindV) {
     label: token ? "$BOX" : kindV,
     address: PINNED[id][token ? "tokenBox" : kindV === "premium" ? "premiumBox" : "normalBox"],
     read: clientFor(clients, chainV),
-    abi: chainV === "base" ? BASE_ABI : RH_ABI,
+    abi: chainV === "base" ? (token ? TOKEN_ABI : BASE_ABI) : RH_ABI,
     money: { symbol: MONEY[id].symbol, address: MONEY[id].address },
   };
 }
 
 /** The $BOX box's sale swaps into $BOX through its Bankr pool, which may do its own work inside the swap (the API's note). */
 const tokenGasNote = (b) => (b.kind === "token" ? ["the $BOX box swaps the sale into $BOX through its Bankr pool: give the buy step 960,000 more gas than your estimate (unused gas is not charged)"] : []);
-const boxRefusal = (name) => refuse("would_revert", name ? `the box refuses this: ${name}` : "the box refuses this call right now");
+/** The $BOX box's refusals in words, the error's name kept in brackets (the API's BOX_REFUSALS, 14 Dec 2026). */
+const BOX_REFUSALS = {
+  StaleRef: "the $BOX price is moving, so the $BOX box waits for a fresh price: try again in a few minutes (StaleRef)",
+  SwapShort: "the $BOX price moved while the sale swaps into $BOX, so it would get less than the box's minimum: try again in a moment (SwapShort)",
+  MintStopped: "the $BOX box is not selling right now (MintStopped)",
+};
+const boxRefusal = (name) => refuse("would_revert", name ? BOX_REFUSALS[name] ?? `the box refuses this: ${name}` : "the box refuses this call right now");
 const simulated = (b, wallet, functionName, args, value) =>
   simulateOrRefuse(() => b.read.simulateContract({ address: b.address, abi: b.abi, functionName, args, account: wallet, value }), boxRefusal);
 
-function body0(body) {
+function body0(body, except = []) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw refuse("bad_json", "the request must be an object");
-  noKeys(body, "");
+  noKeys(body, "", except);
   // this skill's version or none, as the API since 1 Dec 2026: an older one is skill_too_old
   checkSkill(body.skill);
 }
 
-/** `{ wallet, chain, box, quantity, payWith }` -> buy `quantity` sealed boxes into `wallet`. */
+const API = `${SITE}/api/agent/v1`;
+
+/** An open of `n` of these boxes in ETH: `cost`, the box's own quote (what GET /boxes shows), and `sent`, that and the
+ *  API's margin over it, what the open step sends (the box sends back what is over the fee), as openPlan sends it. */
+async function openFeeOf(b, n) {
+  if (b.chain === "base") {
+    const quoted = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "openFee" });
+    return { cost: quoted, sent: quoted + quoted / 33n + 1_000_000_000_000n };
+  }
+  const quoted = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "openFeeFor", args: [BigInt(n)] });
+  return { cost: quoted, sent: (quoted * 120n) / 100n };
+}
+
+/**
+ * After a buy: the open of exactly the boxes it bought (`fromTx`, the buy step's hash), as the API's plan answers it (12 Dec
+ * 2026). `open`: the human asked for both, go on; else ask them first. `sdk`: the same call on this SDK.
+ */
+function openNext(b, wallet, skill, open, feeEth) {
+  return {
+    when: "once every step above is mined",
+    request: { method: "POST", url: `${API}/tx/open`, body: { wallet, ...(skill !== undefined ? { skill } : {}), chain: b.chain, box: b.kind, fromTx: "<the hash of the last step above: the buy>" } },
+    sdk: `gs.open({ wallet, chain: "${b.chain}", box: "${b.kind}", fromTx: <the buy's hash> })`,
+    ...(open ? {} : { ask: `ask your human whether to open them now (about ${feeEth} ETH for the open)` }),
+  };
+}
+
+/** `{ wallet, chain, box, quantity, payWith, open? }` -> buy `quantity` sealed boxes into `wallet`; with `open: true` the
+ *  plan's `next` opens them right after (one ask for "buy and open"), as the API's. */
 export async function buyPlan(clients, body) {
   body0(body);
   const wallet = addressOf(body.wallet, "wallet");
   const b = boxOf(clients, body.chain, body.box);
   const qty = BigInt(intOf(body.quantity, "quantity", 1, MAX));
+  if (body.open !== undefined && typeof body.open !== "boolean") throw refuse("bad_open", "open must be true or false");
+  const open = body.open === true;
+  // the open's fee, so the human agrees to both at once and the wallet is checked for it
+  const { cost: openCost, sent: openFee } = await openFeeOf(b, Number(qty));
+  const thenOpen = open ? { thenOpen: true, openFeeEth: eth(openCost), openFeeSentEth: eth(openFee) } : {};
+  const next = openNext(b, wallet, body.skill, open, eth(openCost));
   const payWith = body.payWith ?? "ETH";
   if (payWith !== "ETH" && payWith !== b.money.symbol) throw refuse("bad_pay", `payWith must be "ETH" or "${b.money.symbol}" on this chain`);
   const p = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "params" });
   if (p.paused || p.mintStopped) throw refuse("not_on_sale", `the ${b.label} box on ${b.chain} is not selling right now`, 409);
   const name = `${qty} ${b.label} ${qty === 1n ? "box" : "boxes"}`;
   const usd = p.price * qty;
-  const notes = [`the new boxes' ids: the Transfer events of ${b.address} to the wallet in the receipt, or GET /api/agent/v1/wallet/${wallet}`, ...tokenGasNote(b)];
+  const notes = [`the new boxes' ids: the Transfer events of ${b.address} to the wallet in the receipt, or GET /api/agent/v1/wallet/${wallet}?skill=${SDK_VERSION}`, ...tokenGasNote(b)];
   if (payWith === "ETH") {
     const cost = await b.read.readContract({ address: b.address, abi: b.abi, functionName: "mintPriceWei", args: [qty] });
     if (cost === 0n) throw refuse("eth_price_unavailable", `the ETH price is not available right now; pay with ${b.money.symbol} or try again shortly`, 503);
     const value = (cost * 101n) / 100n;
     const have = await b.read.getBalance({ address: wallet });
     if (have < value) throw refuse("insufficient_funds", `the wallet has ${eth(have)} ETH on ${b.chain}; buying ${name} sends ${eth(value)} ETH plus gas`);
+    if (open && have < value + openFee) throw refuse("insufficient_funds", `the wallet has ${eth(have)} ETH on ${b.chain}; buying ${name} sends ${eth(value)} ETH and opening them ${eth(openFee)} ETH, plus gas`);
     await simulated(b, wallet, "mintWithEth", [qty], value);
     return {
       action: "buy",
       chain: b.chain,
       steps: [step(b.chain, { to: b.address, abi: b.abi, functionName: "mintWithEth", args: [qty], value }, `buy ${name} with ETH`)],
-      summary: { box: b.kind, quantity: Number(qty), priceUsd: money6(p.price), totalUsd: money6(usd), payWith: "ETH", ethCost: eth(cost), ethSent: eth(value), change: "the box sends back what is over the price" },
+      summary: { box: b.kind, quantity: Number(qty), priceUsd: money6(p.price), totalUsd: money6(usd), payWith: "ETH", ethCost: eth(cost), ethSent: eth(value), change: "the box sends back what is over the price", ...thenOpen },
       validUntil: Math.floor(Date.now() / 1000) + PLAN_S,
       notes,
+      next,
     };
   }
   const token = { address: b.money.address, abi: erc20Abi };
@@ -116,10 +159,70 @@ export async function buyPlan(clients, body) {
     b.read.readContract({ ...token, functionName: "allowance", args: [wallet, b.address] }),
   ]);
   if (have < usd) throw refuse("insufficient_funds", `the wallet has ${money6(have)} ${b.money.symbol}; ${name} cost ${money6(usd)}`);
+  if (open) {
+    const ethHave = await b.read.getBalance({ address: wallet });
+    if (ethHave < openFee) throw refuse("insufficient_funds", `the wallet has ${eth(ethHave)} ETH on ${b.chain}; opening ${name} sends ${eth(openFee)} ETH plus gas`);
+  }
   const steps = [];
   if (allowed < usd) steps.push(step(b.chain, { to: b.money.address, abi: erc20Abi, functionName: "approve", args: [b.address, usd] }, `approve exactly ${money6(usd)} ${b.money.symbol} for the ${b.label} box`));
   steps.push(step(b.chain, { to: b.address, abi: b.abi, functionName: "mint", args: [qty] }, `buy ${name} with ${b.money.symbol}`));
-  return { action: "buy", chain: b.chain, steps, summary: { box: b.kind, quantity: Number(qty), priceUsd: money6(p.price), totalUsd: money6(usd), payWith: b.money.symbol }, notes };
+  // the $BOX box's mint swaps the sale into $BOX (SwapShort, StaleRef, MintStopped): tried with its approval before it is
+  // handed over, as the API's (a node without eth_simulateV1 skips the try)
+  if (b.kind === "token") {
+    if (steps.length === 1) await simulated(b, wallet, "mint", [qty]);
+    else {
+      const sim = await simulateOrSkip(() => b.read.simulateCalls({ account: wallet, calls: steps.map((x) => ({ to: x.to, data: x.data })) }));
+      const failed = sim?.results.find((r) => r.status !== "success");
+      if (failed) throw boxRefusal(errorNameIn(failed.data));
+    }
+  }
+  return { action: "buy", chain: b.chain, steps, summary: { box: b.kind, quantity: Number(qty), priceUsd: money6(p.price), totalUsd: money6(usd), payWith: b.money.symbol, ...thenOpen }, notes, next };
+}
+
+/** A failed call's revert data as the $BOX box's error name, or null. */
+function errorNameIn(data) {
+  try {
+    return decodeErrorResult({ abi: TOKEN_ABI, data }).errorName;
+  } catch {
+    return null;
+  }
+}
+
+const TRANSFER = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)");
+const ZERO = "0x0000000000000000000000000000000000000000";
+
+/** The boxes a receipt's logs show minted by `box` to `wallet`, oldest first (the API's box-next.ts mintedTo). A $BOX box
+ *  sale's $BOX Transfers are the token's own and left out (another address, and two indexed topics, not three). */
+export function mintedTo(logs, box, wallet) {
+  const ids = new Set();
+  const mine = logs.filter((l) => l.address.toLowerCase() === box.toLowerCase() && l.topics.length === 4);
+  for (const l of parseEventLogs({ abi: [TRANSFER], logs: mine, strict: true })) {
+    if (l.args.from !== ZERO || l.args.to.toLowerCase() !== wallet.toLowerCase()) continue;
+    ids.add(l.args.tokenId);
+  }
+  return [...ids].sort((x, y) => (x < y ? -1 : 1));
+}
+
+/** The boxes `fromTx` bought into `wallet`: its receipt on your client, waited on a little when it is not in yet. */
+async function boughtIn(b, wallet, fromTx) {
+  if (typeof fromTx !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(fromTx)) throw refuse("bad_tx", "fromTx must be a transaction hash: 0x and 64 hex characters");
+  const receipt = await b.read.getTransactionReceipt({ hash: fromTx }).catch(() =>
+    b.read.waitForTransactionReceipt({ hash: fromTx, timeout: 15_000, checkReplacement: false }).catch(() => null),
+  );
+  if (!receipt) throw refuse("not_mined", "that transaction is not mined yet (or not on this chain): ask again once it is", 409);
+  if (receipt.status !== "success") throw refuse("tx_failed", "that transaction failed: it bought no box", 409);
+  const ids = mintedTo(receipt.logs, b.address, wallet);
+  if (!ids.length) throw refuse("no_boxes_bought", `that transaction bought no ${b.label} box for this wallet`, 404);
+  return ids;
+}
+
+/** "$0.50", "$12.40": a prize's dollars for a sentence. */
+const dollarsSaid = (usd) => `$${Number(usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** The sentence for the human once a box is paid: "box #3401 won 0.00197612 AMZNc, worth $0.50" (the API's prizeSaid). */
+export function prizeSaid(id, prize) {
+  if (prize.forfeited) return `box #${id}'s prize (${dollarsSaid(prize.usd)}) could not be paid and was forfeited`;
+  return `box #${id} won ${prize.amount} ${prize.stock ?? "stock"}, worth ${dollarsSaid(prize.usd)}`;
 }
 
 /** Each id's ownerOf and cardOf reads, for one multicall. */
@@ -170,13 +273,19 @@ async function heldIds(site, b, wallet) {
  * /api/agent/v1/wallet/<address> on `api` (the SDK keeps no list), each box then checked on your client.
  */
 export async function openPlan(clients, body, { api = SITE } = {}) {
-  body0(body);
+  // `fromTx` is a transaction hash, 64 hex characters as a private key is: the one field let past the key check, and only
+  // ever looked up as a transaction (boughtIn), as the API's
+  body0(body, ["fromTx"]);
   const wallet = addressOf(body.wallet, "wallet");
   const b = boxOf(clients, body.chain, body.box);
-  const all = body.ids === undefined;
+  const fromTx = body.fromTx !== undefined;
+  if (fromTx && body.ids !== undefined) throw refuse("bad_ids", "give ids or fromTx, not both");
+  const all = body.ids === undefined && !fromTx;
   let ids;
   let complete = true;
   if (all) ({ ids, complete } = await heldIds(api, b, wallet));
+  // the boxes a buy just made (its plan's `next`): the ones still sealed here
+  else if (fromTx) ids = await boughtIn(b, wallet, body.fromTx);
   else {
     try {
       ids = idsOf(body.ids, "ids", MAX);
@@ -199,7 +308,8 @@ export async function openPlan(clients, body, { api = SITE } = {}) {
   const feeRes = rest.pop();
   if (p.status !== "success") throw simFailure(p.error);
   if (p.result.paused) throw refuse("paused", `the ${b.label} box on ${b.chain} is paused`, 409);
-  const kept = sealedIn(rest, wallet, ids, all).slice(0, MAX);
+  const kept = sealedIn(rest, wallet, ids, all || fromTx).slice(0, MAX);
+  if (fromTx && !kept.length) throw refuse("nothing_to_open", "the boxes that transaction bought are no longer sealed in this wallet (opened or sent)", 404);
   if (all && !kept.length) throw refuse("nothing_to_open", `this wallet holds no sealed ${b.label} box on ${b.chain === "base" ? "Base" : "Robinhood Chain"}`, 404);
   ids = kept;
   let quoted = feeRes.status === "success" ? feeRes.result : null;
@@ -218,7 +328,8 @@ export async function openPlan(clients, body, { api = SITE } = {}) {
     summary: {
       box: b.kind,
       ids: ids.map(String),
-      ...(all ? { chosen: `every sealed ${b.label} box this wallet holds on ${b.chain === "base" ? "Base" : "Robinhood Chain"}, up to ${MAX}` } : {}),
+      ...(fromTx ? { chosen: `the ${n === 1 ? "box" : `${n} boxes`} bought in ${String(body.fromTx)}` } : all ? { chosen: `every sealed ${b.label} box this wallet holds on ${b.chain === "base" ? "Base" : "Robinhood Chain"}, up to ${MAX}` } : {}),
+      openFeeEth: eth(quoted),
       openFeeSent: eth(fee),
       change: "the box sends back what is over the fee",
     },
@@ -230,6 +341,15 @@ export async function openPlan(clients, body, { api = SITE } = {}) {
         : "the box rolls from a drand round published seconds after the open; the round is proven onchain and each prize is paid in stock to the wallet, usually 4-7 seconds after",
       `each box's prize: boxStatus("${b.chain}", "${b.kind}", id)`,
     ],
+    // the prize in one call: the read waits until the box is paid (every box of one open is paid together), as the API's
+    next: {
+      when: "once the open is mined",
+      request: { method: "GET", url: `${API}/box/${b.chain}/${b.kind}/${ids[0]}?wait=30` },
+      sdk: `gs.boxStatus("${b.chain}", "${b.kind}", "${ids[0]}", { wait: 30 })`,
+      say: n === 1
+        ? "tell your human what the box won: the answer's `say`"
+        : `tell your human what each box won: the answer's \`say\` for box ${ids[0]}, then the read of each other box in summary.ids (paid with it)`,
+    },
   };
 }
 
@@ -308,9 +428,22 @@ async function tickerOf(b, stockId) {
  * (29 Nov 2026): its owner (null and `burned` once burned out of its wallet), its card picture, its prize as the stock's
  * ticker, amount and dollars (and on Base when it was opened), or an opening box's batch and when its owner may settle it.
  */
-export async function boxStatus(clients, chain, kind, idV) {
+/** The most `wait` holds a box read, in seconds, and how often it looks meanwhile (the API's ?wait=). */
+export const BOX_WAIT_MAX_S = 30;
+const BOX_WAIT_EVERY_MS = 1_500;
+
+/**
+ * One box's state and, once opened, its prize and `say` (the sentence for your human). `wait` (seconds, up to 30): while
+ * the box is opening, look again every 1.5 s until it is paid or the time is up, as the API's GET /box?wait=.
+ */
+export async function boxStatus(clients, chain, kind, idV, { wait = 0 } = {}) {
   const b = boxOf(clients, chain, kind);
   const [id] = idsOf([idV], "id", 1);
+  if (!Number.isInteger(wait) || wait < 0) throw refuse("bad_wait", `wait must be whole seconds, 0 to ${BOX_WAIT_MAX_S}`);
+  const until = Date.now() + Math.min(wait, BOX_WAIT_MAX_S) * 1000;
+  const look = () => b.read.readContract({ address: b.address, abi: b.abi, functionName: "cardOf", args: [id] }).then((c) => Number(c.status), () => -1);
+  // a failed look ends the wait: the full read below answers the error
+  while (Date.now() + BOX_WAIT_EVERY_MS <= until && (await look()) === OPENING) await new Promise((r) => setTimeout(r, BOX_WAIT_EVERY_MS));
   const [owner, card] = await Promise.all([
     b.read.readContract({ address: b.address, abi: b.abi, functionName: "ownerOf", args: [id] }).catch(() => null),
     b.read.readContract({ address: b.address, abi: b.abi, functionName: "cardOf", args: [id] }).catch((e) => { throw simFailure(e); }),
@@ -320,14 +453,15 @@ export async function boxStatus(clients, chain, kind, idV) {
   const stockId = Number(card.stockId);
   let extra = {};
   if (st === 2) {
-    if (stockId === NO_STOCK) extra = { prize: { forfeited: true, usd: money6(BigInt(card.prizeUsd)) } };
+    if (stockId === NO_STOCK) extra = { prize: { forfeited: true, usd: money6(BigInt(card.prizeUsd)) }, say: prizeSaid(String(id), { forfeited: true, usd: money6(BigInt(card.prizeUsd)) }) };
     else {
       const [ticker, decimals] = await Promise.all([
         tickerOf(b, stockId).catch(() => null),
         b.chain === "base" ? b.read.readContract({ address: b.address, abi: STOCK_DECIMALS_ABI, functionName: "stockDecimalsOf", args: [stockId] }).then(Number).catch(() => 8) : 18,
       ]);
       const openedAt = b.chain === "base" ? Number(card.openedAt) || undefined : undefined;
-      extra = { prize: { stock: ticker, amount: units(BigInt(card.units), decimals), usd: money6(BigInt(card.prizeUsd)), ...(openedAt !== undefined ? { openedAt } : {}) } };
+      const prize = { stock: ticker, amount: units(BigInt(card.units), decimals), usd: money6(BigInt(card.prizeUsd)) };
+      extra = { prize: { ...prize, ...(openedAt !== undefined ? { openedAt } : {}) }, say: prizeSaid(String(id), prize) };
     }
   } else if (st === OPENING) {
     const iso = (t) => new Date(t * 1000).toISOString();

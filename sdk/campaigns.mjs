@@ -36,7 +36,7 @@
 // exact and only when the allowance is short, no permit is ever used. Nothing is recorded by a plan: after sending, tell
 // the partner route the hash (`partnerRequest`), as SKILL.md says. A 428 confirmation is handed back to you to sign.
 import {
-  decodeErrorResult, decodeFunctionData, encodeAbiParameters, erc20Abi, formatEther, getAddress, keccak256,
+  decodeErrorResult, decodeFunctionData, encodeAbiParameters, erc20Abi, formatEther, getAddress, isAddress, keccak256,
   parseAbi, recoverAddress, toHex, zeroAddress,
 } from "viem";
 import { BUILDER_SUFFIX, MONEY, PINNED } from "../verify.mjs";
@@ -663,7 +663,7 @@ export async function signIn({ api: base = SITE, wallet, signMessage } = {}) {
  * token: a profile, a campaign, a record of a sent hash. A 428 comes back as `{ confirm: { nonce, message } }`: show it to
  * your human, check it, sign it yourself and send the same body again with `confirm: { nonce, signature }`.
  */
-export async function partnerRequest({ api: base = SITE, token } = {}, method, path, body) {
+export async function partnerRequest({ api: base = SITE, token, wallet } = {}, method, path, body) {
   // the route as the URL itself reads it (29 Nov 2026: "/api/partner/../agent/v1/tokens" took the agent token elsewhere):
   // no "." or ".." segment, no "//", and the path the URL resolves to still a partner or campaign route
   if (typeof path !== "string" || !/^\/api\/(partner|campaign)\/[A-Za-z0-9/_?=&.-]+$/.test(path)) throw refuse("bad_path", "path: a /api/partner/... or /api/campaign/... route");
@@ -693,7 +693,15 @@ export async function partnerRequest({ api: base = SITE, token } = {}, method, p
     throw refuse("unavailable", "Gifted Stock could not be reached right now; try again shortly", 503);
   }
   const j = await r.json().catch(() => null);
-  if (r.status === 428 && j?.confirm?.nonce && typeof j.confirm.message === "string") return { confirm: { nonce: j.confirm.nonce, message: j.confirm.message } };
+  if (r.status === 428 && j?.confirm?.nonce && typeof j.confirm.message === "string") {
+    // only the site's own confirmation for this wallet goes back to be signed, as the example script and signIn check it
+    // (security review, 14 Dec 2026, AGT-15): it starts with the site's host line and names the wallet
+    const m = j.confirm.message;
+    const who = typeof wallet === "string" && isAddress(wallet, { strict: false }) ? getAddress(wallet) : null;
+    if (!who) throw refuse("bad_wallet", "wallet: your wallet's address, to check a confirmation names it before you sign");
+    if (!m.startsWith(`${new URL(base).host} asks you to confirm:`) || !m.includes(`Wallet: ${who}`)) throw refuse("bad_confirm", "the confirmation to sign is not the site's for this wallet: do not sign it");
+    return { confirm: { nonce: j.confirm.nonce, message: m } };
+  }
   if (!r.ok) throw refuse(j?.error ?? "unavailable", j?.message ?? j?.error ?? `Gifted Stock answered ${r.status}`, r.status);
   return j;
 }

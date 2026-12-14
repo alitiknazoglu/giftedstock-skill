@@ -45,7 +45,7 @@ import { createInterface } from "node:readline/promises";
 import { createPublicClient, createWalletClient, formatUnits, getAddress, http, parseAbi, parseEventLogs, zeroAddress } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { base, bsc, mainnet, robinhood } from "viem/chains";
-import { PINNED, VERSION, verifyPlan } from "../verify.mjs";
+import { BOX_TOKEN, PINNED, VERSION, verifyPlan } from "../verify.mjs";
 
 // another site to ask, for testing (GIFTEDSTOCK_API=http://localhost:3000): an origin only; verify.mjs pins the same contracts
 const SITE = (() => {
@@ -382,6 +382,30 @@ async function estimate(pub, tx, i) {
   }
 }
 
+/**
+ * $BOX's Bankr pool may do its own work inside a swap (its auto-LP or buyback), unseen by an estimate made a block
+ * earlier: a step through it gets 960,000 more gas, as SKILL.md, the site and Gifted Stock's own bots give it (security
+ * review, 14 Dec 2026, AGT-06). Unused gas is not charged. Through it: the $BOX box's buy (mint, mintWithEth), a $BOX
+ * swap (the $BOX router) and a gift or link router step that buys $BOX (its address in the call); never Permit2's approve.
+ */
+const BANKR_HEADROOM = 960_000n;
+const BOX_MINTS = new Set(["0xa0712d68", "0x0df10da9"]);
+function throughBox(s) {
+  if (s.chainId !== 8453) return false;
+  const to = String(s.to).toLowerCase();
+  const data = String(s.data ?? "").toLowerCase();
+  if (to === PINNED[8453].tokenBox.toLowerCase()) return BOX_MINTS.has(data.slice(0, 10));
+  if (to === PINNED[8453].boxSwapRouter.toLowerCase()) return true;
+  return to !== PINNED[8453].permit2.toLowerCase() && data.includes(BOX_TOKEN.slice(2).toLowerCase());
+}
+/** Base has included no tip under 0.01 gwei since 2 Nov 2026, while nodes may still suggest less (AGT-14). */
+const BASE_MIN_TIP = 10_000_000n;
+async function baseFees(pub) {
+  const f = await pub.estimateFeesPerGas();
+  if (f.maxPriorityFeePerGas >= BASE_MIN_TIP) return {};
+  return { maxPriorityFeePerGas: BASE_MIN_TIP, maxFeePerGas: f.maxFeePerGas + BASE_MIN_TIP - f.maxPriorityFeePerGas };
+}
+
 /** The steps in order, each once the one before is mined with success. */
 async function send(plan) {
   const receipts = [];
@@ -389,9 +413,17 @@ async function send(plan) {
     if (plan.validUntil && Date.now() / 1000 > plan.validUntil) fail("the plan is past validUntil: build it again");
     const { pub, wallet } = clientsOn(s.chainId);
     const tx = { account: account ?? me(), to: s.to, data: s.data, value: BigInt(s.value) };
-    const gas = await estimate(pub, tx, i);
-    const hash = bankr ? await bankrSubmit(s, i, plan.steps.length, (gas * 3n) / 2n) : await wallet.sendTransaction({ ...tx, gas: (gas * 3n) / 2n });
-    const receipt = await pub.waitForTransactionReceipt({ hash, timeout: 600_000 });
+    const est = await estimate(pub, tx, i);
+    const gas = (est * 3n) / 2n + (throughBox(s) ? BANKR_HEADROOM : 0n);
+    const hash = bankr ? await bankrSubmit(s, i, plan.steps.length, gas) : await wallet.sendTransaction({ ...tx, gas, ...(s.chainId === 8453 ? await baseFees(pub) : {}) });
+    // the hash first, so a wait that breaks off still says where to look (AGT-14)
+    console.log(`  ${i + 1}. sent ${hash}`);
+    let receipt;
+    try {
+      receipt = await pub.waitForTransactionReceipt({ hash, timeout: 600_000 });
+    } catch (e) {
+      fail(`step ${i + 1} (${hash}): no receipt yet (${String(e?.shortMessage ?? e?.message ?? e).slice(0, 80)}). It may have been sent: look at the wallet's activity before running anything again`);
+    }
     if (receipt.status !== "success") fail(`step ${i + 1} failed: ${hash}`);
     console.log(`  ${i + 1}. done ${hash}`);
     receipts.push(receipt);

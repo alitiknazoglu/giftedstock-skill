@@ -18,6 +18,7 @@ import {
   parseAbi, parseAbiParameters, parseEventLogs, slice, toFunctionSelector, toHex, zeroAddress,
 } from "viem";
 import * as D from "./data/swap.mjs";
+import { PINNED } from "../verify.mjs";
 import { MULTICALL_BATCH, SDK_VERSION, addressOf, amountOf, bridgeChainOf, cached, checkSkill, clientFor, intOf, noKeys, refuse, refuseBoxSwap, simulateOrSkip, step, units } from "./core.mjs";
 
 const SKILL_LATEST = SDK_VERSION;
@@ -99,7 +100,10 @@ const depositoryAbi = parseAbi([
 if (toFunctionSelector(depositoryAbi[0]) !== "0x49290c1c" || toFunctionSelector(depositoryAbi[1]) !== "0xe8017952") throw new Error("Relay's Depository ABI does not hash to its selectors");
 
 // ── small rules ──
-const pctOf = (bps) => `${(bps / 100).toFixed(1)}%`;
+/** A basis-point figure as a percent a human reads: two places under 1% (5 -> "0.05%"), one above, as the API's. */
+const pctOf = (bps) => (bps === 0 ? "under 0.01%" : bps < 100 ? `${(bps / 100).toFixed(2)}%` : `${(bps / 100).toFixed(1)}%`);
+/** A price question with the figure to send as its own field (`e.acceptPoolPriceBps`), as the API's answer carries it. */
+const asking = (e, details) => Object.assign(e, details);
 const feePct = (bps) => `${bps / 100}%`;
 const amt = (n, t) => `${units(n, t.decimals)} ${t.symbol}`;
 const lessFee = (n, bps) => n - (n * BigInt(bps)) / 10_000n;
@@ -167,6 +171,29 @@ async function bestQuote(pub, pool, tokenIn, tokenOut, amountIn) {
   const [a, b] = await Promise.all([quote(pub, tokenIn, tokenOut, amountIn, main).catch(() => 0n), quote(pub, tokenIn, tokenOut, amountIn, pool.alt).catch(() => 0n)]);
   if (a === 0n && b === 0n) return { quoted: await quote(pub, tokenIn, tokenOut, amountIn, main), at: main };
   return b > a ? { quoted: b, at: pool.alt } : { quoted: a, at: main };
+}
+
+const poolListAbi = parseAbi(["function poolListed(uint8 venue, address tokenA, address tokenB, uint24 param) view returns (bool)"]);
+/** Gift router v3's exchange numbers (GiftedStockGiftsRouterV3.sol), as verify.mjs asks poolListed about them. */
+const LIST_VENUE = { aerodrome: 0, aero: 1 };
+
+/**
+ * A stock with no Chainlink feed: only its pools on gift router v3's lists, the router verify.mjs holds such a swap to
+ * (AGT-05, 14 Dec 2026), as the API's listedPools: a plan through any other pool would be stopped by verify.mjs after
+ * your human said yes to its price, so it is refused here first, in words.
+ */
+async function listedPools(pub, stock) {
+  const p = stock.pool;
+  const at = [{ venue: p.venue ?? "aerodrome", pool: p.pool, tickSpacing: p.tickSpacing }, ...(p.alt ? [p.alt] : [])];
+  const listed = await Promise.all(at.map((x) => pub.readContract({
+    address: PINNED[8453].giftRouter, abi: poolListAbi, functionName: "poolListed", args: [LIST_VENUE[x.venue], D.USDC, stock.address, x.tickSpacing],
+  })));
+  const kept = at.filter((_, i) => listed[i]);
+  if (!kept.length) {
+    throw refuse("pool_not_listed", `${stock.symbol} can't be swapped here: its pool on Base is too thin to price it safely, so it is not on Gifted Stock's list of pools. nothing to sign: try again once it has a deeper pool`, 409);
+  }
+  const [first, second] = kept;
+  return { ...p, venue: first.venue, pool: first.pool, tickSpacing: first.tickSpacing, alt: second };
 }
 
 /** Regular US equity hours, 9:30 to 16:00 in New York, Monday to Friday. */
@@ -763,16 +790,17 @@ async function baseStockPlan(ctx, wallet, from, to, amount, accept, quoteOnly) {
   const stock = buying ? to : from;
   const usdc = D.USDC;
   if (buying && amount < D.MIN_BUY_USDC) throw refuse("too_small", `a stock buy is $${units(D.MIN_BUY_USDC, 6)} at least`);
-  const [head, have, onAerodrome, onAero] = await Promise.all([
+  const [head, have, onAerodrome, onAero, pools] = await Promise.all([
     pub.getBlock({ blockTag: "latest" }),
     quoteOnly ? 0n : balanceOf(pub, from.address, wallet),
     quoteOnly ? 0n : allowanceOf(pub, from.address, wallet, D.SELL_ROUTER),
     quoteOnly ? 0n : allowanceOf(pub, from.address, wallet, D.AERO_ROUTER),
+    stock.priceFrom === "pool" ? listedPools(pub, stock) : stock.pool,
   ]);
   // the box stocks' prices read now (basePricesNow): the lens's and the extra feeds, as this request read them
   const prices = stock.priceFrom === "chainlink" ? (await baseBoxStocks(ctx)).prices : null;
   if (!quoteOnly && have < amount) throw short(from, have, amount);
-  const { quoted: q, at } = await bestQuote(pub, stock.pool, buying ? usdc : stock.address, buying ? stock.address : usdc, amount);
+  const { quoted: q, at } = await bestQuote(pub, pools, buying ? usdc : stock.address, buying ? stock.address : usdc, amount);
 
   let price8;
   let check;
@@ -784,7 +812,7 @@ async function baseStockPlan(ctx, wallet, from, to, amount, accept, quoteOnly) {
     const bps = shortBps(q, fair);
     if (bps > D.POOL_MAX_BPS) throw refuse("pool_too_thin", `at this size ${stock.symbol} is ${pctOf(bps)} off its pool's price, past the ${D.POOL_MAX_BPS / 100}% limit - too much for a pool that thin. ${buying ? "lower the amount." : "sell less or in pieces over time."}`, 409);
     if (accept === null || accept < bps) {
-      throw refuse("confirm_pool_price", `${stock.symbol} has no Chainlink price: it trades at what its pool pays, and at this size that is ${pctOf(bps)} off the pool's own price. ask your human first: only with their yes, send the same request with acceptPoolPriceBps: ${bps} or more (at most ${D.POOL_MAX_BPS}). or lower the amount.`, 409);
+      throw asking(refuse("confirm_pool_price", `${stock.symbol} has no Chainlink price: it trades at what its pool pays, and at this size that is ${pctOf(bps)} off the pool's own price. ask your human first: only with their yes, send the same request with acceptPoolPriceBps: ${bps} or more (at most ${D.POOL_MAX_BPS}). or lower the amount.`, 409), { acceptPoolPriceBps: bps });
     }
     notes.push(`${stock.symbol} has no Chainlink price: it trades at what its pool pays and a thin pool pays less the more you trade`);
     check = {
@@ -1060,7 +1088,7 @@ async function baseTokenPlan(clients, wallet, from, to, amount, accept, quoteOnl
   const off = shortBps(best.q, fair);
   if (off > D.POOL_MAX_BPS) throw refuse("price_off", `the market for ${token.symbol} is ${pctOf(off)} off its price right now. try again later.`, 409);
   if (accept === null || accept < bps) {
-    throw refuse("confirm_pool_price", `${token.symbol} has no Chainlink price: it trades at what its pools pay, and this size moves their price ${pctOf(bps)}. ask your human first: only with their yes, send the same request with acceptPoolPriceBps: ${bps} or more (at most ${D.POOL_MAX_BPS}). or lower the amount.`, 409);
+    throw asking(refuse("confirm_pool_price", `${token.symbol} has no Chainlink price: it trades at what its pools pay, and this size moves their price ${pctOf(bps)}. ask your human first: only with their yes, send the same request with acceptPoolPriceBps: ${bps} or more (at most ${D.POOL_MAX_BPS}). or lower the amount.`, 409), { acceptPoolPriceBps: bps });
   }
   const { p, q } = best;
   const deadline = head.timestamp + DEADLINE_S;

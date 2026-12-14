@@ -19,6 +19,13 @@ import * as swaps from "./swap.mjs";
 import * as gifts from "./gifts.mjs";
 import * as baskets from "./baskets.mjs";
 import * as mystery from "./mystery.mjs";
+import { api as askApi } from "./core.mjs";
+
+/** A list read from the site, its query from the fields given. */
+const listOf = (base, path, q) => {
+  const qs = new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)]));
+  return askApi(base, `${path}${qs.size ? `?${qs}` : ""}`);
+};
 
 export { GiftedStockError, SDK_VERSION };
 
@@ -62,17 +69,18 @@ export function createGiftedStock({ base, robinhood, ethereum, bnb, mainnet, api
   return {
     version: SDK_VERSION,
     api,
-    /** Buy mystery boxes: `{ wallet, chain, box, quantity, payWith }`. */
+    /** Buy mystery boxes: `{ wallet, chain, box, quantity, payWith, open? }`; `open: true` when your human asked to buy and
+     *  open: the summary adds `openFeeEth` and the plan's `next` opens exactly these boxes (`open` with `fromTx`). */
     buy: (r) => checked(ACTION_OF.buy, r, (q) => boxes.buyPlan(clients, q)),
-    /** Open sealed boxes: `{ wallet, chain, box, ids }`; without ids, every sealed box the wallet holds (the list from
-     *  Gifted Stock, each box checked on your RPC). */
+    /** Open sealed boxes: `{ wallet, chain, box, ids }`, or `fromTx` (a buy's hash) for exactly the boxes that buy made;
+     *  with neither, every sealed box the wallet holds (the list from Gifted Stock, each box checked on your RPC). */
     open: (r) => checked(ACTION_OF.open, r, (q) => boxes.openPlan(clients, q, { api })),
     /** Send sealed boxes: `{ wallet, chain, box, ids, to }`. */
     send: (r) => checked(ACTION_OF.send, r, (q) => boxes.sendPlan(clients, q)),
     /** Settle a batch that stays opening: `{ wallet, chain, box, id }`. */
     settle: (r) => checked(ACTION_OF.settle, r, (q) => boxes.settlePlan(clients, q)),
-    /** One box's state and prize. */
-    boxStatus: (chain, box, id) => boxes.boxStatus(clients, chain, box, id),
+    /** One box's state and, once opened, its prize and `say`; `{ wait: 30 }` holds while it is opening (up to 30 s). */
+    boxStatus: (chain, box, id, opts) => boxes.boxStatus(clients, chain, box, id, opts),
 
     // ── swaps and bridges (swap.mjs: fully on your RPC; Relay's own API for a bridge's route) ──
     /** Swap on one chain or bridge between them: `{ wallet, from: { chain, token }, to: { chain, token }, amount }`; a bridge's
@@ -128,7 +136,13 @@ export function createGiftedStock({ base, robinhood, ethereum, bnb, mainnet, api
      *  yes, for a launch or raise that pays for a partner your wallet only manages (its owner can cancel and take the boxes). */
     campaign: (r, { token, managerPays = false } = {}) => checked(VAULT_ACTION_OF[r?.action], r, (q) => campaigns.campaignPlan(clients, q, { api, token }), { managerPays }),
     /** A site partner or campaign route (`/api/partner/...`, `/api/campaign/...`) with your agent token; a 428 comes back as
-     *  `{ confirm }` for your wallet to sign. */
-    partnerRequest: (method, path, body, { token } = {}) => campaigns.partnerRequest({ api, token }, method, path, body),
+     *  `{ confirm }` for your wallet to sign, only when it is the site's and names `wallet` (refused otherwise). */
+    partnerRequest: (method, path, body, { token, wallet } = {}) => campaigns.partnerRequest({ api, token, wallet }, method, path, body),
+
+    // ── lists Gifted Stock keeps (its records: read from the site, as the API's GET /campaigns and /baskets) ──
+    /** The public campaigns, live and coming first; `{ status: "all" }`: finished ones too. Each has `code` and `read`. */
+    campaigns: ({ status } = {}) => listOf(api, "/campaigns", { status }),
+    /** The published baskets, the first 10: `{ sort: "best" | "trending" | "latest", contains: "NVDAc" }`. */
+    baskets: ({ sort, contains } = {}) => listOf(api, "/baskets", { sort, contains }),
   };
 }

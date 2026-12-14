@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased - 2026-12-14 (security review)
+
+- **A Base swap's minimum is checked.** `verify.mjs` holds a swap with a tokenized stock the boxes price (or ETH against
+  USDC) to Chainlink: its minimum may be at most 10% under Chainlink's price after the fee, or the plan is refused. A
+  swap with no Chainlink price (a coin, or a stock the boxes don't price) must trade only through pools on Gifted Stock's
+  gift router lists. Needs your Base client; without one the minimum stays unchecked, as before.
+- **The example script** gives a $BOX step 960,000 more gas (the Bankr pool's own work), floors the tip on Base at
+  0.01 gwei, prints each hash as it is sent and says a step "may have been sent" when its receipt wait breaks off.
+- **An `api` task needs `link`**, where people try your app: the task's Open goes there first, then Verify. A campaign
+  with an `api` task and no `link` is refused ("task N: link required").
+- **The SDK's `partnerRequest`** takes `wallet` and hands back a confirmation only when it is the site's and names that
+  wallet.
+- **An earn campaign's read** (`GET /api/campaign/<code>`) lists its newest 50 claims, with `claimsTotal`.
+- **A stock with no Chainlink feed** is planned only through pools on Gifted Stock's list, the ones `verify.mjs` checks.
+  One whose pool is not on it (QUBTc today: one pool with about $100 in it) answers `pool_not_listed` (409) up front,
+  before any `confirm_pool_price`, in the API and the SDK. It used to plan, ask your human about the price, and then be
+  stopped by `verify.mjs`.
+- **The $BOX box's refusals in words**: `StaleRef`, `SwapShort` and `MintStopped` answer what is happening and what to
+  do, the error's name kept in brackets (`would_revert`). A $BOX buy paid in USDC is tried with its approval before it is
+  handed over, so these come back as words there too. Refusals and steps say "$BOX box", never "token box".
+- **The SDK caught up with the API's 1.9.0 note**: `buy` takes `open: true` and answers `next`; `open` takes `fromTx`;
+  `boxStatus(chain, box, id, { wait })` holds while a box is opening and answers `say`. A $BOX buy paid in USDC is tried
+  before it is handed over, as the API's.
+- **The SDK's mystery link facts** value `prizesUsd` (and a drawn box's worth) by what the link holds at today's prices,
+  as the API since its review, never the dollar figures its maker named.
+- **Lists of live campaigns and baskets**: `GET /api/agent/v1/campaigns` (`?status=all`) and `GET /api/agent/v1/baskets`
+  (`?sort=best|trending|latest&contains=NVDAc`), each with the code the next call takes; the SDK's `campaigns()` and
+  `baskets()` read them.
+- **The wallet read**: `?skill=1.9.0` everywhere the SKILL shows it (without it the $BOX boxes are left out, and `note` now
+  says so); ETH and tokens such as cbBTC carry `usd`.
+- **Price questions carry their figure**: `confirm_pool_price` answers `acceptPoolPriceBps` and `confirm_price`
+  `acceptPriceBps` beside the words, and the percent reads exactly ("0.05%", not "0.1%" for 5 basis points).
+- **The open fee**: a buy with `open: true` says `openFeeEth` (the fee, as `GET /boxes` shows it) and `openFeeSentEth`
+  (what the open step sends; the box sends back what is over); an open plan adds `openFeeEth`. `GET /boxes` `tokenBox`
+  has `openFeeEth`.
+- **$BOX box history lines** carry `read`, as the other boxes' do.
+- **`verify.mjs`** prints its lines in step order, and a swap through a pool off the lists stops in plain words.
+- **Corrections in the SKILL**: `{box}` takes `token`; a stock with no Chainlink feed trades against USDC only;
+  `maxBoxUsd` is the price before the 2.5% fee; liquidity can be `unknown`; a campaign's `status` and both vault
+  deadlines (`claimsUntil` first come, `claimUntil` a raffle's winners); `GET /basket/{code}` in Read first.
+
 ## 1.9.0 note - 2026-12-12
 
 - **Buy, open and the prize in fewer asks.** Buy and open plans answer `next`, the call to make once their steps are

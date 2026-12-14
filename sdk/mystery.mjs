@@ -1031,14 +1031,16 @@ export async function mysteryFacts(clients, poolIdV, { api = SITE, claimer } = {
   ]);
   const g = whoOf(p.gateKind, p.gate);
   const items = p.items.map((i) => itemOut(m, i.token, i.amount));
-  const tiers = [...p.tiers].sort((a, b) => (b.prize > a.prize ? 1 : b.prize < a.prize ? -1 : 0));
   const out = {
     poolId: Number(raw), state: linkState(p, now), creator: p.creator, creatorName: creatorName ?? null,
     opensAt: p.claimFrom ? iso(p.claimFrom) : "at once", closesAt: p.claimUntil ? iso(p.claimUntil) : "no end",
     openUntil: p.claimUntil ? iso(Number(p.claimUntil) + OPEN_GRACE_S) : null,
     boxes: p.boxes, boxesLeft: p.unclaimed, claimed: p.claims, opened: p.opens, drawn: p.drawn,
-    // never the prizes or their odds, as the API and the claim page (founder, 3 Dec 2026): only what they add up to
-    prizesUsd: usdOfCents(deckCents(tiers.map((t) => ({ cents: Number(t.prize), count: t.count })))),
+    // never the prizes or their odds, as the API and the claim page (founder, 3 Dec 2026): only what they add up to. The
+    // prizes are what the link holds, each its share: their worth is the pool's at today's prices, never the cents its
+    // maker named (the API since its security review, 14 Dec 2026, CG-04: a link made straight on chain could name $1,000
+    // of prizes on $1)
+    prizesUsd: usdSum(items),
     items, itemsUsd: usdSum(items), who: g.who, words: g.words, note: note ?? null, design: p.design,
     createdAt: iso(p.createdAt), linkKeyAddress: p.linkKey, contract: POOLS,
     claim: "POST /api/agent/v1/tx/mystery/claim { wallet, poolId }, then sign its typedData with link's key",
@@ -1054,11 +1056,17 @@ export async function mysteryFacts(clients, poolIdV, { api = SITE, claimer } = {
   // the contract's answer must name this wallet's own box from this link
   if (pool !== id || !same(owner, who)) throw refuse("unavailable", "the mystery link contract's claim does not name this wallet's box: try again shortly", 503);
   const state = STATE[st] ?? "none";
+  const paidPrize = (mk, held, cents) => {
+    const paid = held.map((x) => itemOut(mk, x.token, x.amount));
+    return { usd: usdSum(paid) ?? usdOfCents(Number(cents)), contents: paid };
+  };
   return {
     ...out,
     claimer: {
       wallet: who, claimed: true, box: Number(box), state, opened: state !== "sealed", drawn: state === "opened",
-      prize: state === "opened" ? { usd: usdOfCents(Number(prize)), contents: contents.map((x) => itemOut(m, x.token, x.amount)) } : null,
+      // a drawn box's worth from what it paid at today's prices; its prize's cents (the maker's) only when a price is
+      // unknown (CG-04, as the API)
+      prize: state === "opened" ? paidPrize(m, contents, prize) : null,
     },
   };
 }

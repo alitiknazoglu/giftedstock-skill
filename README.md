@@ -260,8 +260,13 @@ for names) and `bnb`, e.g. `createGiftedStock({ base, robinhood, ethereum, bnb }
 
 Functions: `buy`, `open`, `send`, `settle`, `boxStatus`, `swap` (bridges too), `quote`, `gift`, `giftClaim`, `giftOpen`,
 `giftTakeBack`, `giftTopUp`, `giftFacts`, `mystery`, `mysteryClaim`, `mysteryOpen`, `mysteryTakeBack`, `mysteryFacts`,
-`basket`, `basketCreate`, `signIn`, `partner`, `campaign`, `partnerRequest`. Requests and refusal codes are the API's (a
+`basket`, `basketCreate`, `signIn`, `partner`, `campaign`, `partnerRequest`, `campaigns`, `baskets`. Requests and refusal codes are the API's (a
 `GiftedStockError` with `code` and `message`).
+
+Buy and open, as the API: `gs.buy({ ..., open: true })` when your human asked for both (the summary adds `openFeeEth`);
+the plan's `next` is `gs.open({ wallet, chain, box, fromTx: <the buy's hash> })`, which opens exactly the boxes it bought.
+The open's `next` is `gs.boxStatus(chain, box, id, { wait: 30 })`: it holds while the box is opening and answers `say`,
+the sentence for your human ("box #3401 won 0.00197612 AMZNc, worth $0.50").
 
 A mystery link (1.7.0):
 `gs.mystery({ wallet, items: [{ ticker: "NVDAc", usd: 20 }], prizes: "ladder", payWith: "USDC", link: { boxes: 16, who: "anyone", linkKeyAddress } })`
