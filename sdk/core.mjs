@@ -38,16 +38,16 @@ export function namesBoxToken(raw) {
 }
 /** A swap or quote naming $BOX: the Swap tab's link. */
 export function refuseBoxSwap(raw) {
-  if (namesBoxToken(raw)) throw refuse("api_only", `this SDK does not build $BOX swaps yet: POST https://www.giftedstock.com/api/agent/v1/tx/swap with "skill": "1.9.0" does (ETH or USDC, 1%), and verify.mjs checks its plan. Or the Swap tab: ${BOX_LINKS.swap}`);
+  if (namesBoxToken(raw)) throw refuse("api_only", `this SDK does not build $BOX swaps yet: POST https://www.giftedstock.com/api/agent/v1/tx/swap with "skill": "${VERSION}" does (ETH or USDC, 1%), and verify.mjs checks its plan. Or the Swap tab: ${BOX_LINKS.swap}`);
 }
 /** $BOX in a gift box, a basket or a mystery link: the routers these plans pay through can't buy it. */
 export function refuseBoxGift(raw, what) {
-  if (namesBoxToken(raw)) throw refuse("api_only", `this SDK does not put $BOX in a ${what} yet: the agent API does with "skill": "1.9.0" (gift router v3 and mystery router v2 buy it), and verify.mjs checks its plan`);
+  if (namesBoxToken(raw)) throw refuse("api_only", `this SDK does not put $BOX in a ${what} yet: the agent API does with "skill": "${VERSION}" (gift router v3 and mystery router v2 buy it), and verify.mjs checks its plan`);
 }
 /** A basket or a gift link made on giftedstock.com holding $BOX, bought or topped up here: done where it was made. */
 export function refuseHeldBox(tokens, what, url) {
   if (!BOX_TOKEN || !tokens.some((t) => String(t).toLowerCase() === BOX_TOKEN.toLowerCase())) return;
-  throw refuse("api_only", `this ${what} holds $BOX, which this SDK does not buy yet: the agent API does with "skill": "1.9.0", or your human on giftedstock.com: ${url}`);
+  throw refuse("api_only", `this ${what} holds $BOX, which this SDK does not buy yet: the agent API does with "skill": "${VERSION}", or your human on giftedstock.com: ${url}`);
 }
 /** The $BOX box as a request's `box` ("token", "box" or "$box"). */
 export const namesTokenBox = (kind) => typeof kind === "string" && /^(token|\$?box)$/i.test(kind.trim());

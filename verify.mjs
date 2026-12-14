@@ -54,6 +54,10 @@
  * its four commands exactly, $BOX's own pool (its whole key) and nothing else, the fee to the fee wallet and the rest to
  * you. Requests carry 1.9.0 (1.8.0 and 1.7.0 are still answered, through the older routers their verify.mjs pins).
  *
+ * 1.9.1 (14 Dec 2026): 1.9.0's contracts and plans with the security review's checks below (a Base swap's minimum held
+ * to Chainlink, pools on Gifted Stock's gift router lists when there is no Chainlink price). Requests carry 1.9.1 (1.9.0
+ * is answered the same).
+ *
  * 29 Nov 2026 (security review): a token named by its ticker must be a real stock token (Base: the 0xb2 address every
  * tokenized stock has, or a token's pinned address; Robinhood Chain: Robinhood's stock token beacon) or the plan stops; a
  * bridge's payout is held to 1:1 (money for money, ETH for ETH) or ETH's Chainlink price, less the bridge's limit, never
@@ -73,7 +77,7 @@ import {
 } from "viem";
 import { formatAbiItem } from "viem/utils";
 
-export const VERSION = "1.9.0";
+export const VERSION = "1.9.1";
 
 // Every contract a step may be sent to or approve, besides the token being approved (SKILL.md, "Contracts a step may
 // target"). If GET /api/agent/v1 ever names others, this file is right and the API is not: stop.

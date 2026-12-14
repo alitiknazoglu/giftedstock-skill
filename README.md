@@ -17,9 +17,9 @@ Do these in order:
    build and check a plan to show your human, but never sign. For them to act, give a
    [prefilled link](https://docs.giftedstock.com/developers/links) to sign on the site or point their assistant at
    the [MCP server](https://docs.giftedstock.com/developers/mcp) (`https://mcp.giftedstock.com`).
-3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.9.0`. If it names a contract,
+3. **Fetch the live index**: `GET https://www.giftedstock.com/api/agent/v1?skill=1.9.1`. If it names a contract,
    function or fee wallet SKILL.md does not, stop.
-4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.9.0"`. The answer is a plan (the
+4. **Build a plan**: `POST` the action's endpoint with your `wallet` and `"skill": "1.9.1"`. The answer is a plan (the
    unsigned transactions, in order) or a refusal that says why.
 5. **Check it** with [verify.mjs](verify.mjs) ([Check a plan](#check-a-plan)). `STOP` means do not send.
 6. **Show your human the summary**, then sign and send each step in order.
@@ -33,7 +33,7 @@ what leaves and reaches the wallet and sends only after your yes.
 
 - **Agent API** `https://www.giftedstock.com/api/agent/v1`: never holds a key and never sends a transaction. Every
   write endpoint answers with a plan; approvals are exact and the fee is in the plan's summary. Every request names
-  this skill's version (`"skill": "1.9.0"`). 1.8.0 and 1.7.0 are still answered, through the routers their `verify.mjs`
+  this skill's version (`"skill": "1.9.1"`). 1.9.0 is answered the same; 1.8.0 and 1.7.0 are still answered, through the routers their `verify.mjs`
   pins, as is a request naming none (as 1.8.0); a request naming an older one is refused (`skill_too_old`); `verify.mjs` stops a gift or a gift link, a basket buy, a new basket, a gift top-up, every partner and campaign step (a new partner, a pool withdrawal, a manager, a launch, a raise, a cancel or a campaign claim) or a bridge with Ethereum or BNB Chain without it. Nothing else in a request can change where the output goes,
   the router, the fee or a spender. Every call works without a key, limited per IP address, which is enough for most uses. An app calling
   for many users from one server can have an API key for its own limits: I give them on request
@@ -62,7 +62,7 @@ what leaves and reaches the wallet and sends only after your yes.
 | "launch a campaign for my brand", "join this campaign and claim the prize" | the partner routes, `tx/campaign` | Campaigns |
 | "what is $BOX?", "buy a $BOX box", "buy $10 of $BOX" | `/api/agent/v1` (`boxToken`), `/boxes` (`tokenBox`); `/tx/buy` with `"box": "token"`, `/tx/swap` with `$BOX` | $BOX |
 | "what did I get from my boxes?" | `/wallet`, `/gifts`, `/history` | Read first |
-| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.9.0` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
+| "what would $100 of NVIDIA get me?", "what trades here?" | `/quote` (no wallet), `/tokens?chain=base&skill=1.9.1` (`otherStocks`: Base stocks Coinbase lists or no longer lists that don't trade here, with `status` and `why`) | Read first |
 
 SKILL.md's "What each action takes" says which tokens each action accepts (a Base tokenized stock's ticker ends in
 `c`: NVDAc; a Robinhood Chain stock token's doesn't: NVDA). "When it refuses" lists the common refusal codes and what to
@@ -78,7 +78,7 @@ so and nothing is built or sent:
 ### Claude Code and other agents that load skills
 
 ```bash
-git clone --branch v1.9.0 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
+git clone --branch v1.9.1 --depth 1 https://github.com/alitiknazoglu/giftedstock-skill ~/.claude/skills/giftedstock
 ```
 
 The tagged repo brings `verify.mjs` with SKILL.md, which SKILL.md asks to run on every plan. Any other agent: the same
@@ -368,7 +368,7 @@ it: [giftedstock.com/box](https://www.giftedstock.com/box) or the
 
 ## Versions
 
-Each version is tagged; what changed is in [CHANGELOG.md](CHANGELOG.md).
+Each version is tagged.
 
 ## License
 
